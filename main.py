@@ -1252,7 +1252,7 @@ class MusicSourcePlugin(Star):
                 actual = QUALITY_LABELS.get(audio.quality, audio.quality)
                 note = (
                     f"ℹ️ 该曲目「{label}」实际返回的是 {actual}，"
-                    f"已按 {actual} 发送。"
+                    f"已按 {actual}发送。"
                 )
                 logger.info(f"[music_source] quality fallback: {note}")
                 await self._send_plain(event, note)
