@@ -211,6 +211,7 @@ FORBIDDEN_USER_TEXT = (
     "代你",
     "点自",
     "来源",
+    "音乐源",
     "t.me/",
 )
 
@@ -428,14 +429,14 @@ class ErrorTextTests(unittest.TestCase):
             self.assertTrue(txt, f"{type(exc).__name__} 应产生错误文案")
             _assert_clean_user_text(self, txt)
 
-    def test_timeout_mentions_music_source_not_handle(self):
+    def test_timeout_is_generic(self):
         txt = MusicSourcePlugin._err_text(MusicSourceTimeout("x"), "搜索")
-        self.assertIn("音乐源未及时响应", txt)
+        self.assertEqual(txt, "⌛ 搜索超时，请稍后再试。")
         self.assertNotIn("@", txt)
 
     def test_protocol_error_is_generic(self):
         txt = MusicSourcePlugin._err_text(MusicSourceProtocolError("x"), "搜索")
-        self.assertEqual(txt, "⚠ 音乐源返回了异常内容，请稍后再试。")
+        self.assertEqual(txt, "⚠ 服务返回了异常内容，请稍后再试。")
 
     def test_config_error_is_generic(self):
         txt = MusicSourcePlugin._err_text(MusicSourceConfigError("x"), "搜索")

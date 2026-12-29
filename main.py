@@ -377,12 +377,12 @@ def build_help_text(default_quality: str = "mp3", select_timeout: int = 90) -> s
         "  回复「取消」             放弃本次选择\n"
         "\n"
         "👤 其它\n"
-        "  /music 状态              查看音乐源账户积分 / VIP\n"
+        "  /music 状态              查看账户积分 / VIP\n"
         "  /music 帮助              查看本帮助\n"
         "\n"
-        "说明：插件通过已登录的 Telegram 账号向音乐源获取音频，再经本机器人发回；"
+        "说明：插件通过已登录的 Telegram 账号取回音频，再经本机器人发回；"
         f"音质由你用命令选择，未指定时默认 {q}。\n"
-        "无损（flac/hires）依赖音乐源账户的会员/体验资格，且文件较大、传输较慢。"
+        "无损（flac/hires）依赖取歌账号的会员/体验资格，且文件较大、传输较慢。"
     )
 
 
@@ -406,7 +406,7 @@ class PendingSelection:
 @register(
     PLUGIN_NAME,
     "WolfeOvO",
-    "通过已登录的 Telegram 账号从音乐源获取 QQ 音乐音频（支持 QQ / Telegram）",
+    "通过已登录的 Telegram 账号在线获取 QQ 音乐音频（支持 QQ / Telegram）",
     PLUGIN_VERSION,
 )
 class MusicSourcePlugin(Star):
@@ -1096,7 +1096,7 @@ class MusicSourcePlugin(Star):
                 return f"⏳ Telegram 限流，请 {int(ra) + 1} 秒后再试。"
             return "⏳ Telegram 限流，请稍后再试。"
         if isinstance(e, MusicSourceTimeout):
-            return f"⌛ {stage}超时（音乐源未及时响应），请稍后再试。"
+            return f"⌛ {stage}超时，请稍后再试。"
         if isinstance(e, MusicSourceNotFound):
             return "❌ 没有找到相关歌曲。"
         if isinstance(e, MusicSourceQualityUnavailable):
@@ -1105,7 +1105,7 @@ class MusicSourcePlugin(Star):
         if isinstance(e, MusicSourcePageBoundary):
             return f"📄 {e}"
         if isinstance(e, MusicSourceProtocolError):
-            return "⚠ 音乐源返回了异常内容，请稍后再试。"
+            return "⚠ 服务返回了异常内容，请稍后再试。"
         if isinstance(e, MusicSourceDownloadError):
             return "⚠ 音频下载失败，请稍后再试。"
         if isinstance(e, MusicSourceConnectionError):
@@ -1248,7 +1248,7 @@ class MusicSourcePlugin(Star):
             if fb and audio.quality != quality:
                 actual = QUALITY_LABELS.get(audio.quality, audio.quality)
                 note = (
-                    f"ℹ️ 该曲目「{label}」实际返回的是 {actual}（音乐源将其标成了 {fb}），"
+                    f"ℹ️ 该曲目「{label}」实际返回的是 {actual}（元数据标记为 {fb}），"
                     f"已按 {actual} 发送。"
                 )
                 logger.info(f"[music_source] quality fallback: {note}")
@@ -1333,7 +1333,7 @@ class MusicSourcePlugin(Star):
         await self._send_plain(event, build_help_text(self._default_quality(), self._select_timeout()))
 
     async def _cmd_account(self, event: AstrMessageEvent) -> None:
-        await self._send_plain(event, "🔎 正在查询音乐源账户…")
+        await self._send_plain(event, "🔎 正在查询账户信息…")
         try:
             client = await self._get_client()
             acc = await client.account()
@@ -1345,7 +1345,7 @@ class MusicSourcePlugin(Star):
             logger.error(f"[music_source] account unexpected: {e!r}")
             await self._send_plain(event, "❌ 查询账户出错，请稍后再试。")
             return
-        lines = ["👤 音乐源账户"]
+        lines = ["👤 账户信息"]
         if acc.get("points") is not None:
             lines.append(f"积分：{acc.get('points')}")
         if acc.get("vip"):
