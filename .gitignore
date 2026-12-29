@@ -1,0 +1,16 @@
+__pycache__/
+*.py[cod]
+*.egg-info/
+.venv/
+venv/
+.env
+.DS_Store
+
+# 运行期文件 / 凭据，不要提交
+*.session
+*.session-journal
+downloads/
+*.part
+e2e_*.json
+e2e_*.jsonl
+music_source_downloads/

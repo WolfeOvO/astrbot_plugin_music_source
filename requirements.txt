@@ -1,0 +1,2 @@
+# 唯一第三方依赖；AstrBot 容器通常已内置 Telethon，若缺失可手动安装。
+telethon>=1.42,<2

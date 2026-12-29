@@ -1,0 +1,103 @@
+{
+  "source_bot": {
+    "description": "音乐源机器人用户名",
+    "type": "string",
+    "default": "",
+    "hint": "提供搜歌/音频的 Telegram bot 用户名（不带 @）。留空使用默认音乐源 @VmomoVBot（MusicFinder），一般无需修改。"
+  },
+  "tg_api_id": {
+    "description": "Telegram API ID（用户账号）",
+    "type": "int",
+    "default": 0,
+    "hint": "登录用户账号用的 api_id；不是 bot token。与 session 文件配套，勿泄露。",
+    "obvious_hint": true
+  },
+  "tg_api_hash": {
+    "description": "Telegram API Hash（用户账号）",
+    "type": "string",
+    "default": "",
+    "hint": "登录用户账号用的 api_hash；与 session 文件配套，勿泄露。",
+    "show_key": true,
+    "secret": true
+  },
+  "session_path": {
+    "description": "Telegram user session 路径",
+    "type": "string",
+    "default": "/AstrBot/data/plugin_data/astrbot_plugin_music_source/music_user",
+    "hint": "不带 .session 后缀。一般不用改；文件必须放在 AstrBot 可读写的目录（推荐 plugin_data/astrbot_plugin_music_source/）。"
+  },
+  "download_dir": {
+    "description": "音频暂存目录",
+    "type": "string",
+    "default": "/AstrBot/data/plugin_data/astrbot_plugin_music_source/downloads",
+    "hint": "下载的音频先落盘再发送；发送成功后按滚动策略清理旧文件。"
+  },
+  "send_mode": {
+    "description": "QQ 音频发送方式",
+    "type": "string",
+    "default": "both",
+    "options": ["both", "auto", "voice", "file"],
+    "labels": ["语音 + 文件都发", "自动（语音优先，失败转文件）", "仅语音 record（失败回退文件）", "仅文件消息"],
+    "hint": "仅影响 QQ(aiocqhttp/NapCat)；Telegram 固定以文件（document）发送。both=先语音再发原始文件（推荐）；auto 语义为语音优先、明确失败才转文件（NapCat 回执超时按成功，故实际只发语音）。"
+  },
+  "select_timeout": {
+    "description": "选歌等待秒数",
+    "type": "int",
+    "default": 90,
+    "hint": "列出候选后，等待回复序号的最长时间（10-600 秒）。"
+  },
+  "max_results": {
+    "description": "最多展示候选数",
+    "type": "int",
+    "default": 10,
+    "hint": "音乐源每页最多 10 条；一般无需修改。"
+  },
+  "allowed_sessions": {
+    "description": "允许使用的会话白名单",
+    "type": "list",
+    "default": [],
+    "hint": "填写 unified_msg_origin（形如 aiocqhttp:GroupMessage:123456 或 telegram:FriendMessage:123456789）；留空 = 全部允许。"
+  },
+  "keep_files": {
+    "description": "保留下载的音频文件",
+    "type": "bool",
+    "default": false,
+    "hint": "关闭时采用滚动保留：新音频成功发送后删除上一首；当前最近成功发送的一首保留到下一首成功发送。"
+  },
+  "file_ttl": {
+    "description": "旧音频清理阈值（秒）",
+    "type": "int",
+    "default": 3600,
+    "hint": "keep_files=false 时，超过该时间的残留文件会在下一次搜索前清理。"
+  },
+  "cleanup_delay": {
+    "description": "旧配置兼容项（当前不使用）",
+    "type": "int",
+    "default": 60,
+    "hint": "保留字段以兼容旧配置；文件现在在下一首成功发送后删除。"
+  },
+  "search_timeout": {
+    "description": "等待音乐源回复超时（秒）",
+    "type": "int",
+    "default": 25,
+    "hint": "搜索/取歌等待音乐源回复的最长时间。"
+  },
+  "download_timeout": {
+    "description": "音频下载超时（秒）",
+    "type": "int",
+    "default": 240,
+    "hint": "无损音频 24-39MB，下载耗时约 30-55 秒；默认 240 秒。"
+  },
+  "debug": {
+    "description": "调试模式（本地文件触发器 + 入站观察器）",
+    "type": "bool",
+    "default": false,
+    "hint": "仅部署验收用：开启后 plugin_data 下的 e2e_send.txt / debug_onebot.json 等文件可触发调试动作；生产可关闭。"
+  },
+  "debug_front_bot": {
+    "description": "前端 bot 用户名（仅 debug 自测）",
+    "type": "string",
+    "default": "",
+    "hint": "仅 debug=true 的 e2e 触发器/观察器使用：填挂在 AstrBot 上的 Telegram 前端 bot 用户名（不带 @）；留空则只用音乐源机器人。"
+  }
+}
