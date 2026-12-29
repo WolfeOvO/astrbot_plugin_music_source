@@ -1010,6 +1010,31 @@ class SendAudioQQTests(unittest.TestCase):
         self.assertTrue(_has_file(ev.sent[0]))
         self.assertIn("Ditto — NewJeans", ev.sent[1]["text"])
 
+    def test_voice_record_ok_sends_caption_after(self):
+        ev = _FakeEvent()
+        ok = self._run("voice", ev)
+        self.assertTrue(ok)
+        self.assertEqual(len(ev.api.calls), 1)
+        self.assertEqual([m["kind"] for m in ev.sent], ["plain"])
+        self.assertIn("Ditto — NewJeans", ev.sent[0]["text"])
+        self.assertEqual(
+            ev.log,
+            [("record", "send_private_msg"), ("send", "plain")],
+        )
+
+    def test_voice_explicit_fail_falls_back_to_file_then_caption(self):
+        ev = _FakeEvent(record_exc=_ExplicitFail("record down"))
+        ok = self._run("voice", ev)
+        self.assertTrue(ok)
+        self.assertEqual(len(ev.api.calls), 1)
+        self.assertEqual([m["kind"] for m in ev.sent], ["chain", "plain"])
+        self.assertTrue(_has_file(ev.sent[0]))
+        self.assertIn("Ditto — NewJeans", ev.sent[1]["text"])
+        self.assertEqual(
+            ev.log,
+            [("record", "send_private_msg"), ("send", "chain"), ("send", "plain")],
+        )
+
     def test_file_mode_sends_file_then_caption(self):
         ev = _FakeEvent()
         ok = self._run("file", ev)
