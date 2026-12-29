@@ -396,8 +396,8 @@ class FormatTests(unittest.TestCase):
         self.assertIn("90s 内有效", txt)
         self.assertIn("🎚️ 听后操作", txt)
         self.assertIn("hi-res", txt)
-        self.assertIn("📖", txt)
-        self.assertIn("📄", txt)
+        self.assertIn("回复「歌词」", txt)
+        self.assertIn("回复「lrc」", txt)
         self.assertNotIn("/vmomo", txt)
         self.assertNotIn("旧命令", txt)
         _assert_clean_user_text(self, txt)
@@ -747,7 +747,8 @@ class ActionReplyTests(unittest.TestCase):
         txt = build_action_hint(["hires", "hq", "flac"])
         self.assertIn("可选音质：Hi-Res / HQ / SQ", txt)
         self.assertIn("「hi-res」「hq」「sq」", txt)
-        self.assertIn("📖 看歌词：回复「📖」", txt)
+        self.assertIn("📖 看歌词：回复「歌词」", txt)
+        self.assertIn("📄 完整歌词：回复「lrc」", txt)
         _assert_clean_user_text(self, txt)
         txt2 = build_action_hint(["hq", "flac"])
         self.assertIn("可选音质：HQ / SQ", txt2)
@@ -764,13 +765,13 @@ class ActionReplyTests(unittest.TestCase):
         self.assertIn("📖 我会等 — 承桓", txt)
         self.assertIn("第一行歌词\n第二行歌词", txt)
         self.assertIn("\n\n===后续歌词已截断===\n", txt)
-        self.assertIn("📄 回复「📄」下载完整歌词文件（.lrc）", txt)
+        self.assertIn("📄 回复「lrc」下载完整歌词文件（.lrc）", txt)
         _assert_clean_user_text(self, txt)
 
     def test_lyric_text_empty_body(self):
         txt = build_lyric_text("我会等", "承桓", "")
         self.assertIn("未获取到歌词内容", txt)
-        self.assertIn("📄 回复「📄」下载完整歌词文件（.lrc）", txt)
+        self.assertIn("📄 回复「lrc」下载完整歌词文件（.lrc）", txt)
         self.assertNotIn("===后续歌词已截断===", txt)
         _assert_clean_user_text(self, txt)
 
@@ -1166,7 +1167,8 @@ class QQFlowTests(unittest.TestCase):
         hint = ev.sent[4]["text"]
         self.assertIn("可选音质：HQ / SQ", hint)
         self.assertIn("「hq」「sq」", hint)
-        self.assertIn("📖 看歌词：回复「📖」", hint)
+        self.assertIn("📖 看歌词：回复「歌词」", hint)
+        self.assertIn("📄 完整歌词：回复「lrc」", hint)
         # 媒体阶段：record 完成 → File → 说明文字 → 提示；语音/文件全部结束后才出文字
         self.assertEqual(
             ev.log,
@@ -1267,7 +1269,7 @@ class QQFlowTests(unittest.TestCase):
         self.assertIn("📖 我会等 — 承桓", txt)
         self.assertIn("第一行歌词\n第二行歌词", txt)
         self.assertIn("===后续歌词已截断===", txt)
-        self.assertIn("📄 回复「📄」下载完整歌词文件（.lrc）", txt)
+        self.assertIn("📄 回复「lrc」下载完整歌词文件（.lrc）", txt)
         _assert_clean_user_text(self, txt)
 
     def test_lyric_file_flow(self):
@@ -1296,7 +1298,7 @@ class QQFlowTests(unittest.TestCase):
         self.assertNotIn(QQ_SLOW_HINT, ev.sent[0]["text"])
         self.assertTrue(_has_file(ev.sent[1]))
         self.assertTrue(_has_plain(ev.sent[1]))
-        self.assertIn("📖 看歌词", ev.sent[2]["text"])
+        self.assertIn("📖 看歌词：回复「歌词」", ev.sent[2]["text"])
         self.assertEqual(ev.log, [("send", "plain"), ("send", "chain"), ("send", "plain")])
 
     def test_on_any_message_dispatches_quality_lyric_lrc(self):
@@ -1315,13 +1317,13 @@ class QQFlowTests(unittest.TestCase):
         self.assertEqual(self.client.existing_calls[-1]["quality"], "hq")
         self.assertIn("（HQ 320k）", ev2.sent[0]["text"])
         ev3 = _FakeEvent()
-        ev3.message_str = "📖"
+        ev3.message_str = "歌词"
         asyncio.run(self.plugin.on_any_message(ev3))
         # 已切到 HQ（源消息 451）；歌词按钮在当前源音频消息 451 上
         self.assertEqual(self.client.lyric_calls, [451])
         self.assertIn("===后续歌词已截断===", ev3.sent[0]["text"])
         ev4 = _FakeEvent()
-        ev4.message_str = "📄"
+        ev4.message_str = "lrc"
         asyncio.run(self.plugin.on_any_message(ev4))
         self.assertEqual(self.client.lrc_calls, [451])
         self.assertTrue(_has_file(ev4.sent[0]))
@@ -1347,7 +1349,7 @@ class QQFlowTests(unittest.TestCase):
         self.assertEqual(self.client.lyric_calls, [451])
         self.assertIn("===后续歌词已截断===", ev3.sent[0]["text"])
         ev4 = _FakeEvent()
-        ev4.message_str = "/music 📄"
+        ev4.message_str = "/music lrc"
         asyncio.run(self.plugin.cmd_music(ev4))
         self.assertEqual(self.client.lrc_calls, [451])
         self.assertTrue(_has_file(ev4.sent[0]))

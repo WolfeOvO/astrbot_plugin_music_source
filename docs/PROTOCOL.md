@@ -764,10 +764,10 @@ extract_lyrics_body(raw_text) -> str                  # 去 metadata/footer/字�
 - `get_lyric_file(track_hash="", *, source_message_id, dest_dir=None, timeout=15.0)` → `{local_path, file_name, size, mime, message_id, caption, elapsed_s}`；必要时先自动加载歌词 → 点 `📄` → 每 0.4s 查 `get_messages(limit=10)` 找 `id>baseline` 的非音频 document（`.lrc`）→ 下载到 `<dest_dir 或 download_dir>/lyrics/<name>.lrc`（`.part` → `os.replace`，校验 size>0）。
 - 插件层（`main.py`）行为：
   - QQ 上媒体顺序：`正在获取` → `📂文件稍大，拉取到QQ需要点时间，稍安勿躁~`（每次、仅 QQ）→ `record` → `File` → **两者都结束后**说明文字 → 听后提示；`both` 两者都失败时不发说明文字（只发回退文案）。
-  - 听后提示：`🎚️ 可选音质：<按按钮可用档位>（回复「hi-res」「hq」「sq」切换）` + `📖 看歌词：回复「📖」`；无更高音质时只发歌词行。
+  - 听后提示：`🎚️ 可选音质：<按按钮可用档位>（回复「hi-res」「hq」「sq」切换）` + `📖 看歌词：回复「歌词」` + `📄 完整歌词：回复「lrc」`（提示统一引导文字关键词；emoji `📖`/`📄` 仍兼容）；无更高音质时只发歌词/完整歌词两行。
   - 听后上下文按「会话 + 发送者」隔离、固定 30 分钟（`ACTIVE_TTL=1800`）；回复 `hi-res`/`hq`/`sq`/`mp3`/`flac`/`hires`/`无损`… 或 `1 hq`、`/music hq`、`/music 1 --flac` 换音质；`📖`/`歌词`/`/music 歌词` 看歌词；`📄`/`lrc`/`/music 📄` 下载 `.lrc`；`取消` 清除。新搜索清空旧上下文。
   - 换音质后源消息更新为新音质消息，后续 `📖`/`📄` 自动作用到最新源消息；旧消息仍在。
-  - 插件固定追加 `===后续歌词已截断===` 与 `📄 回复「📄」下载完整歌词文件（.lrc）`（`build_lyric_text`）；`📘` 未暴露；`🤍` 未实现。
+  - 插件固定追加 `===后续歌词已截断===` 与 `📄 回复「lrc」下载完整歌词文件（.lrc）`（`build_lyric_text`）；`📘` 未暴露；`🤍` 未实现。
 
 ### 17.8 二期未验证 / 限制
 

@@ -437,7 +437,8 @@ def build_action_hint(available: list[str]) -> str:
         labels = " / ".join(_ACTIVE_QUALITY_LABELS[q] for q in quals)
         replies = "".join("「" + _ACTIVE_QUALITY_KEYS[q] + "」" for q in quals)
         lines.append(f"🎚️ 可选音质：{labels}（回复{replies}切换）")
-    lines.append("📖 看歌词：回复「📖」")
+    lines.append("📖 看歌词：回复「歌词」")
+    lines.append("📄 完整歌词：回复「lrc」")
     return "\n".join(lines)
 
 
@@ -451,13 +452,13 @@ def build_lyric_text(title: str, artist: str, body: str) -> str:
         return (
             f"{head}\n\n"
             "（未获取到歌词内容）\n"
-            "📄 回复「📄」下载完整歌词文件（.lrc）"
+            "📄 回复「lrc」下载完整歌词文件（.lrc）"
         )
     return (
         f"{head}\n\n"
         f"{body}\n\n"
         "===后续歌词已截断===\n"
-        "📄 回复「📄」下载完整歌词文件（.lrc）"
+        "📄 回复「lrc」下载完整歌词文件（.lrc）"
     )
 
 
@@ -487,8 +488,8 @@ def build_help_text(
         "\n"
         "🎚️ 听后操作（发送音频后 30 分钟内有效）\n"
         "  回复 hi-res / hq / sq / mp3  切换当前曲目音质（以曲目实际可用为准）\n"
-        "  回复 📖 / 歌词              查看歌词（节选；完整版见下）\n"
-        "  回复 📄 / lrc               下载完整歌词文件（.lrc）\n"
+        "  回复「歌词」            查看歌词（节选；完整版见下）\n"
+        "  回复「lrc」             下载完整歌词文件（.lrc）\n"
         "\n"
         "👤 其它\n"
         "  /music 状态              查看账户积分 / VIP\n"
