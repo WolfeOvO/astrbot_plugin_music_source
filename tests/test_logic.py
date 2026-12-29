@@ -185,6 +185,16 @@ parse_page_word = _main.parse_page_word
 parse_select_reply = _main.parse_select_reply
 parse_music_args = _main.parse_music_args
 quality_from_token = _main.quality_from_token
+ACTIVE_TTL = _main.ACTIVE_TTL
+QQ_SLOW_HINT = _main.QQ_SLOW_HINT
+build_action_hint = _main.build_action_hint
+build_lyric_text = _main.build_lyric_text
+build_lrc_caption = _main.build_lrc_caption
+is_lyric_reply = _main.is_lyric_reply
+is_lrc_reply = _main.is_lrc_reply
+parse_quality_reply = _main.parse_quality_reply
+parse_available_qualities = _vc.parse_available_qualities
+extract_lyrics_body = _vc.extract_lyrics_body
 
 AudioResult = _vc.AudioResult
 Track = _vc.Track
@@ -384,6 +394,10 @@ class FormatTests(unittest.TestCase):
         self.assertIn("1 flac", txt)
         self.assertIn("➡️", txt)
         self.assertIn("90s 内有效", txt)
+        self.assertIn("🎚️ 听后操作", txt)
+        self.assertIn("hi-res", txt)
+        self.assertIn("📖", txt)
+        self.assertIn("📄", txt)
         self.assertNotIn("/vmomo", txt)
         self.assertNotIn("旧命令", txt)
         _assert_clean_user_text(self, txt)
@@ -693,28 +707,145 @@ class ClassifyNoResponseTests(unittest.TestCase):
         self.assertEqual(exc.retry_after, 10.0)
 
 
+class ActionReplyTests(unittest.TestCase):
+    """发送音频后的纯函数：换音质/歌词/完整歌词回复解析与文案。"""
+
+    def test_parse_quality_reply(self):
+        self.assertEqual(parse_quality_reply("hq"), "hq")
+        self.assertEqual(parse_quality_reply("HQ"), "hq")
+        self.assertEqual(parse_quality_reply("hi-res"), "hires")
+        self.assertEqual(parse_quality_reply("hires"), "hires")
+        self.assertEqual(parse_quality_reply("sq"), "flac")
+        self.assertEqual(parse_quality_reply("flac"), "flac")
+        self.assertEqual(parse_quality_reply("无损"), "flac")
+        self.assertEqual(parse_quality_reply("mp3"), "mp3")
+        self.assertEqual(parse_quality_reply("1 hq"), "hq")
+        self.assertEqual(parse_quality_reply("1 --flac"), "flac")
+        self.assertEqual(parse_quality_reply("1 无损"), "flac")
+        self.assertEqual(parse_quality_reply("2 sq"), "flac")
+        self.assertIsNone(parse_quality_reply("晴天"))
+        self.assertIsNone(parse_quality_reply("1"))
+        self.assertIsNone(parse_quality_reply("1 foo"))
+        self.assertIsNone(parse_quality_reply("📖"))
+
+    def test_lyric_reply_words(self):
+        for w in ("📖", "歌词", "看歌词", "lyric", "LYRICS", "📖 歌词", "📖歌词", "/music"):
+            if w == "/music":
+                self.assertFalse(is_lyric_reply(w))
+            else:
+                self.assertTrue(is_lyric_reply(w), w)
+        for w in ("📄", "lrc", "hq", "晴天", "1", "完整歌词"):
+            self.assertFalse(is_lyric_reply(w), w)
+
+    def test_lrc_reply_words(self):
+        for w in ("📄", "lrc", "LRC", "歌词文件", "完整歌词", "完整版歌词", "完整歌词文件", "下载歌词", "📄 歌词", "📄lrc"):
+            self.assertTrue(is_lrc_reply(w), w)
+        for w in ("📖", "歌词", "hq", "晴天", "1"):
+            self.assertFalse(is_lrc_reply(w), w)
+
+    def test_action_hint_quality_and_lyric(self):
+        txt = build_action_hint(["hires", "hq", "flac"])
+        self.assertIn("可选音质：Hi-Res / HQ / SQ", txt)
+        self.assertIn("「hi-res」「hq」「sq」", txt)
+        self.assertIn("📖 看歌词：回复「📖」", txt)
+        _assert_clean_user_text(self, txt)
+        txt2 = build_action_hint(["hq", "flac"])
+        self.assertIn("可选音质：HQ / SQ", txt2)
+        self.assertIn("「hq」「sq」", txt2)
+        self.assertNotIn("Hi-Res", txt2)
+        _assert_clean_user_text(self, txt2)
+        only = build_action_hint([])
+        self.assertNotIn("可选音质", only)
+        self.assertIn("📖 看歌词", only)
+        _assert_clean_user_text(self, only)
+
+    def test_lyric_text_marks_truncation(self):
+        txt = build_lyric_text("我会等", "承桓", "第一行歌词\n第二行歌词")
+        self.assertIn("📖 我会等 — 承桓", txt)
+        self.assertIn("第一行歌词\n第二行歌词", txt)
+        self.assertIn("\n\n===后续歌词已截断===\n", txt)
+        self.assertIn("📄 回复「📄」下载完整歌词文件（.lrc）", txt)
+        _assert_clean_user_text(self, txt)
+
+    def test_lyric_text_empty_body(self):
+        txt = build_lyric_text("我会等", "承桓", "")
+        self.assertIn("未获取到歌词内容", txt)
+        self.assertIn("📄 回复「📄」下载完整歌词文件（.lrc）", txt)
+        self.assertNotIn("===后续歌词已截断===", txt)
+        _assert_clean_user_text(self, txt)
+
+    def test_lrc_caption(self):
+        txt = build_lrc_caption("我会等-承桓.lrc")
+        self.assertEqual(txt, "📄 完整歌词文件：我会等-承桓.lrc")
+        _assert_clean_user_text(self, txt)
+
+
+class ClientHelpersTests(unittest.TestCase):
+    """客户端协议辅助：按钮音质解析 / 歌词正文提取（合成数据，不含真实歌词）。"""
+
+    H = "a" * 32
+
+    def test_parse_available_qualities(self):
+        h = self.H
+        data = ["close@123", f"lyric{h}", f"favorite{h}", f"hires{h}", f"hq{h}", f"flac{h}"]
+        self.assertEqual(parse_available_qualities(data), ["hires", "hq", "flac"])
+        self.assertEqual(parse_available_qualities([f"hq{h}", f"flac{h}"]), ["hq", "flac"])
+        self.assertEqual(parse_available_qualities([f"flac{h}", "pageTo2@@1@@2"]), ["flac"])
+        self.assertEqual(parse_available_qualities([{"text": "HQ", "data": f"hq{h}"}]), ["hq"])
+        self.assertEqual(parse_available_qualities([]), [])
+        self.assertEqual(parse_available_qualities(None), [])
+        self.assertEqual(parse_available_qualities([f"hires{h[:-1]}"]), [], "hash 不足 32 位不算")
+        self.assertEqual(parse_available_qualities([f"play{h}"]), [])
+
+    def test_extract_lyrics_body(self):
+        base = "Artist: 测试歌手\nAlbum: 测试专辑\nDuration: 01:00  Type: mp3"
+        raw = base + "\n\n第一行\n<b>词：某人</b>\n<b>曲：某人</b>\n第二行\n\n点击下方 📄 图标可下载歌词文件。"
+        self.assertEqual(extract_lyrics_body(raw), "第一行\n词：某人\n曲：某人\n第二行")
+        self.assertEqual(extract_lyrics_body(base), "", "base caption 无空行 → 空歌词")
+        self.assertEqual(extract_lyrics_body(""), "")
+        # 末行被截断（源歌词为节选）+ 字面 HTML 标签
+        raw2 = base + "\n\n晴天 - 周杰伦\n<b>词：周杰伦</b>\n但故事的最后你好像还是说了拜\n\n点击下方 📄 图标可下载歌词文件。"
+        body2 = extract_lyrics_body(raw2)
+        self.assertTrue(body2.endswith("说了拜"))
+        self.assertIn("晴天 - 周杰伦\n词：周杰伦", body2)
+        self.assertNotIn("<b>", body2)
+        self.assertNotIn("点击下方", body2)
+        # 无 footer 时也能提取
+        self.assertEqual(extract_lyrics_body(base + "\n\n只有正文"), "只有正文")
+
+
 class _FakeApi:
     """模拟 OneBot api：记录 call_action；record 可按需抛超时/失败。"""
 
-    def __init__(self, record_exc=None):
+    def __init__(self, record_exc=None, log=None):
         self.calls = []
         self.record_exc = record_exc
+        self.log = log if log is not None else []
 
     async def call_action(self, action, **kwargs):
         self.calls.append((action, kwargs))
+        self.log.append(("record", action))
         if self.record_exc is not None:
             raise self.record_exc
         return {"ok": True}
 
 
 class _FakeEvent:
-    """只实现 _send_audio_qq 用到的事件接口。"""
+    """只实现发送分支/流程用到的事件接口。"""
 
-    def __init__(self, record_exc=None, send_exc=None):
-        self.api = _FakeApi(record_exc)
+    def __init__(self, record_exc=None, send_exc=None, platform="aiocqhttp"):
+        self.log = []
+        self.api = _FakeApi(record_exc, log=self.log)
         self.bot = type("Bot", (), {"api": self.api})()
         self.sent = []
         self.send_exc = send_exc
+        self.platform = platform
+        self.unified_msg_origin = (
+            "aiocqhttp:FriendMessage:10001"
+            if platform == "aiocqhttp"
+            else "telegram:FriendMessage:123456789"
+        )
+        self.message_str = ""
 
     def get_group_id(self):
         return ""
@@ -723,7 +854,7 @@ class _FakeEvent:
         return "10001"
 
     def get_platform_name(self):
-        return "aiocqhttp"
+        return self.platform
 
     def plain_result(self, text):
         return {"kind": "plain", "text": text}
@@ -735,6 +866,7 @@ class _FakeEvent:
         if self.send_exc is not None:
             raise self.send_exc
         self.sent.append(msg)
+        self.log.append(("send", msg["kind"]))
 
 
 class _AckTimeout(Exception):
@@ -767,8 +899,16 @@ def _audio(tmpdir):
     )
 
 
+def _has_file(msg):
+    return any(type(c).__name__ == "File" for c in msg.get("chain", []))
+
+
+def _has_plain(msg):
+    return any(type(c).__name__ == "Plain" for c in msg.get("chain", []))
+
+
 class SendAudioQQTests(unittest.TestCase):
-    """QQ 发送模式分支：both / auto / file（不连 OneBot，用 fake event）。"""
+    """QQ 发送模式分支：both / auto / voice / file；语音/文件结束后才发说明文字。"""
 
     def setUp(self):
         self._tmp = tempfile.TemporaryDirectory()
@@ -780,22 +920,23 @@ class SendAudioQQTests(unittest.TestCase):
     def _run(self, mode, event):
         return asyncio.run(self.plugin._send_audio_qq(event, self.audio, mode))
 
-    @staticmethod
-    def _has_file(msg):
-        return any(type(c).__name__ == "File" for c in msg["chain"])
-
     def test_default_send_mode_is_both(self):
         # 配置缺省/空串时兜底 both（与 _conf_schema / README 默认一致），而不是 auto
         ev = _FakeEvent()
         ok = asyncio.run(self.plugin._send_audio(ev, self.audio))
         self.assertTrue(ok)
         self.assertEqual(len(ev.api.calls), 1)
-        self.assertEqual(len(ev.sent), 2)
-        self.assertEqual(ev.sent[0]["kind"], "plain")
-        self.assertTrue(self._has_file(ev.sent[1]))
+        self.assertEqual([m["kind"] for m in ev.sent], ["chain", "plain"])
+        self.assertTrue(_has_file(ev.sent[0]))
+        self.assertIn("Ditto — NewJeans", ev.sent[1]["text"])
+        _assert_clean_user_text(self, ev.sent[1]["text"])
+        self.assertEqual(
+            ev.log,
+            [("record", "send_private_msg"), ("send", "chain"), ("send", "plain")],
+        )
 
-    def test_both_sends_record_then_file(self):
-        # 语音回执超时按成功，但 both 仍继续发文件
+    def test_both_sends_record_then_file_then_caption(self):
+        # 语音回执超时按成功，但 both 仍继续发文件；两者都结束后才发说明文字
         ev = _FakeEvent(record_exc=_ack_timeout())
         ok = self._run("both", ev)
         self.assertTrue(ok)
@@ -805,29 +946,36 @@ class SendAudioQQTests(unittest.TestCase):
         self.assertEqual(kw["user_id"], 10001)
         self.assertEqual(kw["message"][0]["type"], "record")
         self.assertEqual(kw["message"][0]["data"]["file"], Path(self.audio.local_path).as_uri())
-        # 说明文字单独先发；文件消息里只剩 File（不重复说明文字）
-        self.assertEqual(len(ev.sent), 2)
-        self.assertEqual(ev.sent[0]["kind"], "plain")
-        self.assertIn("Ditto — NewJeans", ev.sent[0]["text"])
-        _assert_clean_user_text(self, ev.sent[0]["text"])
-        self.assertEqual(ev.sent[1]["kind"], "chain")
-        self.assertTrue(self._has_file(ev.sent[1]))
+        # 顺序：record → File（不含文字）→ 说明文字（caption）
+        self.assertEqual([m["kind"] for m in ev.sent], ["chain", "plain"])
+        self.assertTrue(_has_file(ev.sent[0]))
+        self.assertFalse(_has_plain(ev.sent[0]), "文件消息里不应再带说明文字")
+        self.assertIn("Ditto — NewJeans", ev.sent[1]["text"])
+        _assert_clean_user_text(self, ev.sent[1]["text"])
+        self.assertEqual(
+            ev.log,
+            [("record", "send_private_msg"), ("send", "chain"), ("send", "plain")],
+        )
 
-    def test_both_record_ok_still_sends_file(self):
+    def test_both_record_ok_still_sends_file_then_caption(self):
         ev = _FakeEvent()
         ok = self._run("both", ev)
         self.assertTrue(ok)
         self.assertEqual(len(ev.api.calls), 1)
-        self.assertEqual(len(ev.sent), 2)
-        self.assertTrue(self._has_file(ev.sent[1]))
+        self.assertEqual([m["kind"] for m in ev.sent], ["chain", "plain"])
+        self.assertTrue(_has_file(ev.sent[0]))
+        self.assertEqual(
+            ev.log,
+            [("record", "send_private_msg"), ("send", "chain"), ("send", "plain")],
+        )
 
-    def test_both_record_explicit_fail_still_sends_file(self):
+    def test_both_record_explicit_fail_still_sends_file_then_caption(self):
         ev = _FakeEvent(record_exc=_ExplicitFail("net down"))
         ok = self._run("both", ev)
         self.assertTrue(ok)
         self.assertEqual(len(ev.api.calls), 1)
-        self.assertEqual(len(ev.sent), 2)
-        self.assertTrue(self._has_file(ev.sent[1]))
+        self.assertEqual([m["kind"] for m in ev.sent], ["chain", "plain"])
+        self.assertTrue(_has_file(ev.sent[0]))
 
     def test_both_file_ack_timeout_counts_as_success(self):
         ev = _FakeEvent(send_exc=_ack_timeout())
@@ -835,39 +983,375 @@ class SendAudioQQTests(unittest.TestCase):
         self.assertTrue(ok)
         self.assertEqual(len(ev.api.calls), 1)
 
-    def test_both_both_explicit_fail_returns_false(self):
-        ev = _FakeEvent(record_exc=_ExplicitFail("record down"), send_exc=_ExplicitFail("file down"))
+    def test_both_both_explicit_fail_returns_false_without_caption(self):
+        ev = _FakeEvent(
+            record_exc=_ExplicitFail("record down"), send_exc=_ExplicitFail("file down")
+        )
         ok = self._run("both", ev)
         self.assertFalse(ok)
+        self.assertEqual(ev.sent, [], "媒体全失败时不应再发说明文字（由上层发回退文案）")
 
     def test_auto_ack_timeout_does_not_fallback_to_file(self):
-        # 根因回归：auto 下 record 回执超时=已送达，不再发文件
+        # 根因回归：auto 下 record 回执超时=已送达，不再发文件；随后发说明文字
         ev = _FakeEvent(record_exc=_ack_timeout())
         ok = self._run("auto", ev)
         self.assertTrue(ok)
         self.assertEqual(len(ev.api.calls), 1)
         self.assertEqual([m["kind"] for m in ev.sent], ["plain"])
+        self.assertIn("Ditto — NewJeans", ev.sent[0]["text"])
 
-    def test_auto_explicit_fail_falls_back_to_file(self):
+    def test_auto_explicit_fail_falls_back_to_file_then_caption(self):
         ev = _FakeEvent(record_exc=_ExplicitFail("record down"))
         ok = self._run("auto", ev)
         self.assertTrue(ok)
         self.assertEqual(len(ev.api.calls), 1)
-        self.assertEqual(len(ev.sent), 2)
-        self.assertEqual(ev.sent[0]["kind"], "plain")
-        self.assertTrue(self._has_file(ev.sent[1]))
+        self.assertEqual([m["kind"] for m in ev.sent], ["chain", "plain"])
+        self.assertTrue(_has_file(ev.sent[0]))
+        self.assertIn("Ditto — NewJeans", ev.sent[1]["text"])
 
-    def test_file_mode_sends_caption_and_file_only(self):
+    def test_file_mode_sends_file_then_caption(self):
         ev = _FakeEvent()
         ok = self._run("file", ev)
         self.assertTrue(ok)
         self.assertEqual(ev.api.calls, [])
-        self.assertEqual(len(ev.sent), 1)
-        self.assertEqual(ev.sent[0]["kind"], "chain")
-        self.assertTrue(self._has_file(ev.sent[0]))
-        plain = [c for c in ev.sent[0]["chain"] if type(c).__name__ == "Plain"]
-        self.assertEqual(len(plain), 1)
-        _assert_clean_user_text(self, plain[0].text)
+        self.assertEqual([m["kind"] for m in ev.sent], ["chain", "plain"])
+        self.assertTrue(_has_file(ev.sent[0]))
+        self.assertFalse(_has_plain(ev.sent[0]))
+        self.assertIn("Ditto — NewJeans", ev.sent[1]["text"])
+        _assert_clean_user_text(self, ev.sent[1]["text"])
+
+
+class _FakeMusicClient:
+    """流程测试用假客户端：记录调用，返回可控的 AudioResult / 歌词数据。"""
+
+    def __init__(self, audio, tmpdir):
+        self.audio = audio
+        self.existing_audio = None
+        self.tmpdir = Path(tmpdir)
+        self.fetch_calls = []
+        self.existing_calls = []
+        self.lyric_calls = []
+        self.lrc_calls = []
+        self.lyric_body = "第一行歌词\n第二行歌词"
+        self.lrc_name = "我会等-承桓.lrc"
+        self.lrc_bytes = b"[00:00.00] test"
+
+    async def fetch(self, track_hash, quality="mp3", dest_dir=None, track=None):
+        self.fetch_calls.append((track_hash, quality))
+        return self.audio
+
+    async def fetch_existing(
+        self,
+        track_hash,
+        quality="mp3",
+        *,
+        source_message_id,
+        base_message_id=None,
+        dest_dir=None,
+        timeout=None,
+        download=True,
+        track=None,
+    ):
+        self.existing_calls.append(
+            {
+                "quality": quality,
+                "source_message_id": source_message_id,
+                "base_message_id": base_message_id,
+            }
+        )
+        return self.existing_audio or self.audio
+
+    async def get_lyrics(self, track_hash="", *, source_message_id, timeout=12.0):
+        self.lyric_calls.append(source_message_id)
+        return {
+            "body": self.lyric_body,
+            "raw_text": "raw",
+            "message_id": source_message_id,
+            "lyricfile_data": "lyricfile" + "a" * 32,
+            "available_qualities": ["hq", "flac"],
+            "elapsed_s": 1.2,
+        }
+
+    async def get_lyric_file(
+        self, track_hash="", *, source_message_id, dest_dir=None, timeout=15.0
+    ):
+        self.lrc_calls.append(source_message_id)
+        p = Path(dest_dir or self.tmpdir) / "lyrics" / self.lrc_name
+        p.parent.mkdir(parents=True, exist_ok=True)
+        p.write_bytes(self.lrc_bytes)
+        return {
+            "local_path": str(p),
+            "file_name": self.lrc_name,
+            "size": len(self.lrc_bytes),
+            "mime": "",
+            "message_id": 452,
+            "caption": "",
+            "elapsed_s": 1.0,
+        }
+
+
+def _write_audio(tmpdir, file_name, size=3531937):
+    p = Path(tmpdir) / file_name
+    p.parent.mkdir(parents=True, exist_ok=True)
+    p.write_bytes(b"ID3" + b"0" * 64)
+    return str(p), size
+
+
+class QQFlowTests(unittest.TestCase):
+    """QQ 全流程（假客户端）：发送顺序 / 提示 / 换音质 / 歌词 / 完整 lrc。"""
+
+    KEY = "aiocqhttp:FriendMessage:10001::10001"
+
+    def setUp(self):
+        self._tmp = tempfile.TemporaryDirectory()
+        self.addCleanup(self._tmp.cleanup)
+        self.dir = Path(self._tmp.name)
+        (self.dir / "downloads").mkdir()
+        self.track = Track(
+            index=1,
+            title="我会等",
+            artist="承桓",
+            hash="a" * 32,
+            raw_link="https://t.me/example?start=id-" + "a" * 32,
+            query="我会等",
+        )
+        mp3_path, mp3_size = _write_audio(self.dir, "我会等-承桓-我会等.mp3")
+        self.audio = AudioResult(
+            title="我会等",
+            artist="承桓",
+            duration=99,
+            quality="mp3",
+            mime="audio/mpeg",
+            size=mp3_size,
+            local_path=mp3_path,
+            file_name=Path(mp3_path).name,
+            track_hash="a" * 32,
+            message_id=432,
+            base_message_id=432,
+            available_qualities=["hq", "flac"],
+        )
+        self.client = _FakeMusicClient(self.audio, self.dir)
+        self.plugin = self._new_plugin()
+
+    def _new_plugin(self):
+        plugin = MusicSourcePlugin.__new__(MusicSourcePlugin)
+        plugin._config = {"download_dir": str(self.dir / "downloads"), "send_mode": "both"}
+        plugin._data_dir = self.dir
+        plugin._pending = {}
+        plugin._active = {}
+        plugin._client = self.client
+        plugin._last_sent_path = None
+        plugin._file_rotation_lock = asyncio.Lock()
+        plugin._closing = False
+        plugin._bg_tasks = []
+
+        async def _fake_get_client():
+            return self.client
+
+        plugin._get_client = _fake_get_client
+        return plugin
+
+    def test_qq_fetch_order_and_hints(self):
+        ev = _FakeEvent()
+        asyncio.run(self.plugin._fetch_and_send(ev, self.track, "mp3", query="我会等"))
+        self.assertEqual(
+            [m["kind"] for m in ev.sent], ["plain", "plain", "chain", "plain", "plain"]
+        )
+        self.assertIn("🎵 正在获取：我会等 — 承桓（MP3 标准）", ev.sent[0]["text"])
+        self.assertEqual(ev.sent[1]["text"], QQ_SLOW_HINT)
+        self.assertTrue(_has_file(ev.sent[2]))
+        self.assertEqual(
+            ev.sent[3]["text"], "🎵 我会等 — 承桓\n⏱ 1:39｜3.37 MB｜MP3 标准"
+        )
+        hint = ev.sent[4]["text"]
+        self.assertIn("可选音质：HQ / SQ", hint)
+        self.assertIn("「hq」「sq」", hint)
+        self.assertIn("📖 看歌词：回复「📖」", hint)
+        # 媒体阶段：record 完成 → File → 说明文字 → 提示；语音/文件全部结束后才出文字
+        self.assertEqual(
+            ev.log,
+            [
+                ("send", "plain"),
+                ("send", "plain"),
+                ("record", "send_private_msg"),
+                ("send", "chain"),
+                ("send", "plain"),
+                ("send", "plain"),
+            ],
+        )
+        for m in ev.sent:
+            if m["kind"] == "plain":
+                _assert_clean_user_text(self, m["text"])
+        ctx = self.plugin._active[self.KEY]
+        self.assertEqual(ctx.source_message_id, 432)
+        self.assertEqual(ctx.base_message_id, 432)
+        self.assertEqual(ctx.available, ["hq", "flac"])
+        self.assertEqual(ctx.quality, "mp3")
+        self.assertGreater(ctx.expires_at, 0)
+
+    def test_switch_quality_uses_existing_message(self):
+        ev = _FakeEvent()
+        asyncio.run(self.plugin._fetch_and_send(ev, self.track, "mp3", query="我会等"))
+        hq_path, hq_size = _write_audio(self.dir, "我会等-承桓-HQ.mp3", size=7559703)
+        self.client.existing_audio = AudioResult(
+            title="我会等",
+            artist="承桓",
+            duration=99,
+            quality="hq",
+            mime="audio/mpeg",
+            size=hq_size,
+            local_path=hq_path,
+            file_name=Path(hq_path).name,
+            track_hash="a" * 32,
+            message_id=451,
+            base_message_id=432,
+            available_qualities=["hq", "flac"],
+        )
+        ctx = self.plugin._active[self.KEY]
+        ev2 = _FakeEvent()
+        asyncio.run(self.plugin._switch_quality(ev2, ctx, "hq"))
+        self.assertEqual(
+            self.client.existing_calls,
+            [{"quality": "hq", "source_message_id": 432, "base_message_id": 432}],
+        )
+        self.assertEqual(
+            [m["kind"] for m in ev2.sent], ["plain", "plain", "chain", "plain", "plain"]
+        )
+        self.assertIn("（HQ 320k）", ev2.sent[0]["text"])
+        self.assertEqual(ev2.sent[1]["text"], QQ_SLOW_HINT)
+        self.assertTrue(_has_file(ev2.sent[2]))
+        self.assertEqual(
+            ev2.sent[3]["text"], "🎵 我会等 — 承桓\n⏱ 1:39｜7.21 MB｜HQ 320k"
+        )
+        self.assertIn("可选音质：HQ / SQ", ev2.sent[4]["text"])
+        self.assertEqual(
+            ev2.log[2:],
+            [
+                ("record", "send_private_msg"),
+                ("send", "chain"),
+                ("send", "plain"),
+                ("send", "plain"),
+            ],
+        )
+        for m in ev2.sent:
+            if m["kind"] == "plain":
+                _assert_clean_user_text(self, m["text"])
+        ctx2 = self.plugin._active[self.KEY]
+        self.assertEqual(ctx2.source_message_id, 451)
+        self.assertEqual(ctx2.base_message_id, 432)
+        self.assertEqual(ctx2.quality, "hq")
+
+    def test_switch_quality_unavailable_hint(self):
+        ev = _FakeEvent()
+        asyncio.run(self.plugin._fetch_and_send(ev, self.track, "mp3", query="我会等"))
+        ctx = self.plugin._active[self.KEY]
+        ev2 = _FakeEvent()
+        asyncio.run(self.plugin._switch_quality(ev2, ctx, "hires"))
+        self.assertEqual(self.client.existing_calls, [])
+        self.assertEqual(len(ev2.sent), 1)
+        txt = ev2.sent[0]["text"]
+        self.assertIn("该曲目没有 Hi-Res 无损", txt)
+        self.assertIn("HQ / SQ", txt)
+        self.assertIn("「mp3」", txt)
+        _assert_clean_user_text(self, txt)
+
+    def test_lyrics_flow(self):
+        ev = _FakeEvent()
+        asyncio.run(self.plugin._fetch_and_send(ev, self.track, "mp3", query="我会等"))
+        ctx = self.plugin._active[self.KEY]
+        ev2 = _FakeEvent()
+        asyncio.run(self.plugin._send_lyrics(ev2, ctx))
+        self.assertEqual(self.client.lyric_calls, [432])
+        self.assertEqual(len(ev2.sent), 1)
+        txt = ev2.sent[0]["text"]
+        self.assertIn("📖 我会等 — 承桓", txt)
+        self.assertIn("第一行歌词\n第二行歌词", txt)
+        self.assertIn("===后续歌词已截断===", txt)
+        self.assertIn("📄 回复「📄」下载完整歌词文件（.lrc）", txt)
+        _assert_clean_user_text(self, txt)
+
+    def test_lyric_file_flow(self):
+        ev = _FakeEvent()
+        asyncio.run(self.plugin._fetch_and_send(ev, self.track, "mp3", query="我会等"))
+        ctx = self.plugin._active[self.KEY]
+        ev2 = _FakeEvent()
+        asyncio.run(self.plugin._send_lyric_file(ev2, ctx))
+        self.assertEqual(self.client.lrc_calls, [432])
+        self.assertEqual([m["kind"] for m in ev2.sent], ["chain"])
+        chain = ev2.sent[0]["chain"]
+        files = [c for c in chain if type(c).__name__ == "File"]
+        self.assertEqual(len(files), 1)
+        self.assertEqual(files[0].name, "我会等-承桓.lrc")
+        self.assertTrue(Path(files[0].file).is_file())
+        plains = [c for c in chain if type(c).__name__ == "Plain"]
+        self.assertEqual(len(plains), 1)
+        self.assertIn("📄 完整歌词文件：我会等-承桓.lrc", plains[0].text)
+        _assert_clean_user_text(self, plains[0].text)
+
+    def test_telegram_has_no_qq_slow_hint(self):
+        ev = _FakeEvent(platform="telegram")
+        asyncio.run(self.plugin._fetch_and_send(ev, self.track, "mp3", query="我会等"))
+        self.assertEqual([m["kind"] for m in ev.sent], ["plain", "chain", "plain"])
+        self.assertIn("🎵 正在获取：", ev.sent[0]["text"])
+        self.assertNotIn(QQ_SLOW_HINT, ev.sent[0]["text"])
+        self.assertTrue(_has_file(ev.sent[1]))
+        self.assertTrue(_has_plain(ev.sent[1]))
+        self.assertIn("📖 看歌词", ev.sent[2]["text"])
+        self.assertEqual(ev.log, [("send", "plain"), ("send", "chain"), ("send", "plain")])
+
+    def test_on_any_message_dispatches_quality_lyric_lrc(self):
+        ev = _FakeEvent()
+        asyncio.run(self.plugin._fetch_and_send(ev, self.track, "mp3", query="我会等"))
+        hq_path, hq_size = _write_audio(self.dir, "我会等-承桓-HQ.mp3", size=7559703)
+        self.client.existing_audio = AudioResult(
+            title="我会等", artist="承桓", duration=99, quality="hq", mime="audio/mpeg",
+            size=hq_size, local_path=hq_path, file_name=Path(hq_path).name,
+            track_hash="a" * 32, message_id=451, base_message_id=432,
+            available_qualities=["hq", "flac"],
+        )
+        ev2 = _FakeEvent()
+        ev2.message_str = "hq"
+        asyncio.run(self.plugin.on_any_message(ev2))
+        self.assertEqual(self.client.existing_calls[-1]["quality"], "hq")
+        self.assertIn("（HQ 320k）", ev2.sent[0]["text"])
+        ev3 = _FakeEvent()
+        ev3.message_str = "📖"
+        asyncio.run(self.plugin.on_any_message(ev3))
+        # 已切到 HQ（源消息 451）；歌词按钮在当前源音频消息 451 上
+        self.assertEqual(self.client.lyric_calls, [451])
+        self.assertIn("===后续歌词已截断===", ev3.sent[0]["text"])
+        ev4 = _FakeEvent()
+        ev4.message_str = "📄"
+        asyncio.run(self.plugin.on_any_message(ev4))
+        self.assertEqual(self.client.lrc_calls, [451])
+        self.assertTrue(_has_file(ev4.sent[0]))
+
+    def test_cmd_music_dispatches_quality_lyric_lrc(self):
+        ev = _FakeEvent()
+        asyncio.run(self.plugin._fetch_and_send(ev, self.track, "mp3", query="我会等"))
+        hq_path, hq_size = _write_audio(self.dir, "我会等-承桓-HQ.mp3", size=7559703)
+        self.client.existing_audio = AudioResult(
+            title="我会等", artist="承桓", duration=99, quality="hq", mime="audio/mpeg",
+            size=hq_size, local_path=hq_path, file_name=Path(hq_path).name,
+            track_hash="a" * 32, message_id=451, base_message_id=432,
+            available_qualities=["hq", "flac"],
+        )
+        ev2 = _FakeEvent()
+        ev2.message_str = "/music hq"
+        asyncio.run(self.plugin.cmd_music(ev2))
+        self.assertEqual(self.client.existing_calls[-1]["quality"], "hq")
+        self.assertIn("（HQ 320k）", ev2.sent[0]["text"])
+        ev3 = _FakeEvent()
+        ev3.message_str = "/music 歌词"
+        asyncio.run(self.plugin.cmd_music(ev3))
+        self.assertEqual(self.client.lyric_calls, [451])
+        self.assertIn("===后续歌词已截断===", ev3.sent[0]["text"])
+        ev4 = _FakeEvent()
+        ev4.message_str = "/music 📄"
+        asyncio.run(self.plugin.cmd_music(ev4))
+        self.assertEqual(self.client.lrc_calls, [451])
+        self.assertTrue(_has_file(ev4.sent[0]))
+
 
 
 if __name__ == "__main__":

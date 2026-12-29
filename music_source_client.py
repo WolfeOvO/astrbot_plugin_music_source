@@ -116,6 +116,8 @@ __all__ = [
     "MusicSourceProtocolError",
     "MusicSourceDownloadError",
     "parse_search_message",
+    "parse_available_qualities",
+    "extract_lyrics_body",
     "normalize_hash",
     "normalize_quality",
     "redact_text",
@@ -340,6 +342,10 @@ class AudioResult:
     track_hash: str = ""
     message_id: Optional[int] = None
     track: Optional[Track] = field(default=None, repr=False)
+    #: 源音频消息按钮上可用的音质档位（仅 hires/hq/flac 子集，按 Hi-Res→HQ→SQ 顺序；不含 mp3）。
+    available_qualities: list[str] = field(default_factory=list)
+    #: 原始基础 mp3 音频消息的 id（用于发完后切回 MP3 / 作为歌词/音质切换锚点）。
+    base_message_id: Optional[int] = None
 
     def to_dict(self, redact: bool = True) -> dict:
         d = {
@@ -358,6 +364,8 @@ class AudioResult:
             "detected_quality": self.detected_quality,
             "track_hash": self.track_hash,
             "message_id": self.message_id,
+            "available_qualities": list(self.available_qualities),
+            "base_message_id": self.base_message_id,
         }
         if self.track is not None:
             d["track"] = self.track.to_dict(redact=redact)
@@ -978,6 +986,71 @@ def _parse_audio_text(raw: str) -> dict:
     if m:
         out["size_text"] = m.group(1).strip()
     return out
+
+
+#: 音频消息按钮上的音质前缀（Hi-Res / HQ / SQ）固定顺序。
+_AVAILABLE_QUALITY_ORDER = ("hires", "hq", "flac")
+
+
+def parse_available_qualities(msg_or_data: Any) -> list[str]:
+    """从源音频消息的内联按钮（或 data 列表）解析可用音质，固定返回 ``hires/hq/flac`` 子集。
+
+    识别 ``hires<hash>`` / ``hq<hash>`` / ``flac<hash>``（hash 为 32 位 hex）；其余按钮
+    （close/lyric/favorite/play/pageTo）忽略。接受 message 对象、data 字符串、data 列表、
+    button_dump 样式 dict 列表或 None。
+    """
+    if msg_or_data is None:
+        return []
+    if isinstance(msg_or_data, str):
+        items: list[Any] = [msg_or_data]
+    elif isinstance(msg_or_data, (bytes, bytearray)):
+        items = [msg_or_data.decode("utf-8", "ignore")]
+    elif isinstance(msg_or_data, dict):
+        items = [msg_or_data.get("data")]
+    elif isinstance(msg_or_data, (list, tuple, set)):
+        items = list(msg_or_data)
+    else:
+        items = button_data_list(msg_or_data)
+    found: set[str] = set()
+    for item in items:
+        if isinstance(item, dict):
+            item = item.get("data")
+        if isinstance(item, (bytes, bytearray)):
+            item = item.decode("utf-8", "ignore")
+        if not isinstance(item, str):
+            continue
+        for q in _AVAILABLE_QUALITY_ORDER:
+            if re.fullmatch(re.escape(q) + r"[0-9a-fA-F]{32}", item):
+                found.add(q)
+                break
+    return [q for q in _AVAILABLE_QUALITY_ORDER if q in found]
+
+
+#: 源 bot 歌词消息尾部的固定提示 / 常见 HTML 标签。
+_LYRIC_FOOTER_RE = re.compile(r"\n+点击下方\s*📄\s*图标可下载歌词文件。?\s*$")
+_LYRIC_TAG_RE = re.compile(r"</?(?:b|i|u|strong|em|code|pre)>", re.I)
+
+
+def extract_lyrics_body(raw_text: str) -> str:
+    """从源 bot 编辑后的音频 caption 中提取歌词正文。
+
+    格式（实测）：``base caption + "\\n\\n" + 歌词 body + "\\n\\n点击下方 📄 图标可下载歌词文件。"``。
+    无 ``\\n\\n``（即 base caption）→ 返回 ``""``；去掉尾部提示与 ``<b>`` 等字面标签；
+    保留正文内的标题/制作信息行。
+    """
+    text = raw_text or ""
+    text = _LYRIC_FOOTER_RE.sub("", text).strip()
+    idx = text.find("\n\n")
+    if idx == -1:
+        return ""
+    body = text[idx + 2 :]
+    body = (
+        body.replace("<br>", "\n")
+        .replace("<br/>", "\n")
+        .replace("<br />", "\n")
+    )
+    body = _LYRIC_TAG_RE.sub("", body)
+    return body.strip()
 
 
 def _build_audio_result(
@@ -1930,7 +2003,382 @@ class MusicSourceClient:
             )
             result.size = size or result.size
             result.track = track
+            result.available_qualities = (
+                parse_available_qualities(msg) or list(info.get("available_qualities") or [])
+            )
+            base_mid = info.get("base_audio_message_id")
+            if base_mid is None and result.quality == "mp3":
+                base_mid = result.message_id
+            result.base_message_id = base_mid
             return result
+
+    async def fetch_existing(
+        self,
+        track_hash: str,
+        quality: str = "mp3",
+        *,
+        source_message_id: int,
+        base_message_id: Optional[int] = None,
+        dest_dir: Optional[str | os.PathLike] = None,
+        timeout: Optional[float] = None,
+        download: bool = True,
+        track: Optional[Track] = None,
+    ) -> AudioResult:
+        """从**已有音频消息**取音频（不重发 ``/start``）：用于发完后的音质切换 / 切回 MP3。
+
+        * ``quality="mp3"``：下载 ``base_message_id or source_message_id`` 的原始 mp3 消息；
+        * ``quality="hq"/"flac"/"hires"``：在 ``source_message_id`` 消息上找对应按钮点击，
+          等新音频消息（多专辑/伪 FLAC 用 ``_pick_quality_audio`` 选真音频），再下载。
+
+        ``source_message_id`` 为当前源音频消息（带 lyric/quality 按钮）的 id。
+        """
+        h = normalize_hash(track_hash)
+        q = normalize_quality(quality)
+        async with self._op_lock:
+            await self._ensure_connected()
+            to = self.timeout if timeout is None else float(timeout)
+            t0 = time.monotonic()
+            base_dir = Path(dest_dir if dest_dir is not None else self.download_dir).expanduser().resolve()
+            anchor = await self._get_message(int(source_message_id))
+            if anchor is None:
+                raise MusicSourceProtocolError(f"源音频消息不存在：id={source_message_id}")
+            anchor_avail = parse_available_qualities(anchor)
+            info: dict[str, Any] = {
+                "mode": "existing",
+                "source_message_id": int(source_message_id),
+                "anchor_message_id": getattr(anchor, "id", None),
+                "available_qualities": anchor_avail,
+            }
+            base_mid: Optional[int] = base_message_id
+            if q == "mp3":
+                target_id = int(base_message_id or source_message_id)
+                msg = anchor if target_id == int(source_message_id) else await self._get_message(target_id)
+                if msg is None:
+                    raise MusicSourceProtocolError(f"源音频消息不存在：id={target_id}")
+                base_mid = target_id
+                info.update({"mode": "existing-mp3", "base_audio_message_id": base_mid})
+                avail = parse_available_qualities(msg) or anchor_avail
+                info["available_qualities"] = avail
+            else:
+                btn = self._find_quality_button(anchor, q, h)
+                if btn is None:
+                    raise MusicSourceQualityUnavailable(
+                        f"曲目 {h} 的音频消息没有 {q} 按钮；可用音质按钮：{anchor_avail or '无'}",
+                        available=anchor_avail,
+                    )
+                before = await self._baseline()
+                before = max(before, int(getattr(anchor, "id", 0) or 0))
+                cb_t0 = time.monotonic()
+                ans = await self._callback(int(anchor.id), btn.encode("utf-8"))
+                cb_el = round(time.monotonic() - cb_t0, 2)
+                ans_msg = getattr(ans, "message", None)
+                ans_dump = {
+                    "message": ans_msg,
+                    "alert": getattr(ans, "alert", None),
+                    "url": getattr(ans, "url", None),
+                    "cache_time": getattr(ans, "cache_time", None),
+                }
+                if ans_msg and not re.fullmatch(r"(?i)\s*ok\s*", str(ans_msg)):
+                    txt = str(ans_msg)
+                    if RATE_LIMIT_RE.search(txt):
+                        raise MusicSourceRateLimit(
+                            f"{q} 回调：bot 提示操作频繁：{txt[:200]}", retry_after=10.0
+                        )
+                q_msg, q_new, _q_first = await self._wait_for(
+                    lambda m: _is_audio_for(m, h)
+                    or (_media_kind(m) == "audio" and _mime_family_ok(_audio_mime(m), q)),
+                    before,
+                    to,
+                    hint_pred=self._error_hint,
+                    label=f"{q} callback(existing) {h[:8]}",
+                )
+                if q_msg is None:
+                    exc = self._classify_no_response(q_new, f"{q} 回调（{btn}）")
+                    if isinstance(exc, MusicSourceProtocolError) and ans_msg and not re.fullmatch(r"(?i)\s*ok\s*", str(ans_msg)):
+                        exc = MusicSourceProtocolError(f"{exc}；callback_answer={ans_msg!r}")
+                    raise exc
+                all_new = await self._collect_more(before)
+                chosen, pick_info = _pick_quality_audio(q, h, all_new, hash_matched=q_msg)
+                msg = chosen if chosen is not None else q_msg
+                if base_mid is None:
+                    base_mid = int(getattr(anchor, "id", 0) or 0) or None
+                avail = parse_available_qualities(msg) or anchor_avail
+                info.update(
+                    {
+                        "mode": "existing-callback",
+                        "base_audio_message_id": base_mid,
+                        "callback_data": btn,
+                        "callback_answer": ans_dump,
+                        "callback_elapsed_s": cb_el,
+                        "hash_matched": bool(pick_info.get("hash_matched", True)),
+                        "pick": pick_info,
+                        "available_qualities": avail,
+                        "elapsed_s": round(time.monotonic() - t0, 2),
+                    }
+                )
+            # 校验音频家族；与请求不符时按实际容器降级（与 fetch 一致）
+            mime = _audio_mime(msg)
+            if not _mime_family_ok(mime, q):
+                det = _detect_quality(msg) or ""
+                if mime in _FLAC_MIMES:
+                    eff_q = "hires" if det == "hires" else "flac"
+                elif mime in _MPEG_FAMILY_MIMES:
+                    eff_q = "hq" if det == "hq" else "mp3"
+                else:
+                    eff_q = ""
+                if not eff_q or not _mime_family_ok(mime, eff_q):
+                    raise MusicSourceProtocolError(
+                        f"fetch_existing({h}, {q}): 音频 mime={mime!r} 与请求音质不符"
+                        f"（detected_quality={det!r}, message_id={getattr(msg, 'id', None)}）"
+                    )
+                info.update(
+                    {
+                        "requested_quality": q,
+                        "fallback_from": q,
+                        "fallback_reason": (
+                            f"音频 mime={mime!r}（detected={det!r}）与请求音质 {q} 不符，"
+                            f"按实际容器 {eff_q} 处理"
+                        ),
+                    }
+                )
+                log.warning("fetch_existing(%s, %s): %s", h[:8], q, info["fallback_reason"])
+                q = eff_q
+            size = int((_doc_info(msg) or {}).get("size") or 0)
+            local_path: Optional[str] = None
+            sha256: Optional[str] = None
+            if download:
+                dl = await self._download_audio(msg, h, q, base_dir)
+                local_path = dl["local_path"]
+                sha256 = dl["sha256"]
+                size = dl["size"]
+            result = _build_audio_result(
+                msg,
+                track_hash=h,
+                requested_quality=q,
+                local_path=local_path,
+                sha256=sha256,
+                extra={
+                    "request": info,
+                    "elapsed_s": info.get("elapsed_s"),
+                    "download": {"local_path": local_path, "sha256": sha256} if download else None,
+                },
+            )
+            result.size = size or result.size
+            result.track = track
+            result.available_qualities = list(info.get("available_qualities") or [])
+            result.base_message_id = base_mid
+            return result
+
+    # -- 内部：从已有消息点按钮 / 读消息 -------------------------------------
+
+    async def _get_message(self, msg_id: int) -> Any:
+        """按 id 读取与目标 bot 私聊中的一条消息（无则 None）。"""
+        msgs = await self._call_tg(
+            lambda: self._client.get_messages(self._bot, ids=[int(msg_id)]),
+            what=f"get_messages(ids=[{msg_id}])",
+        )
+        if not msgs:
+            return None
+        if isinstance(msgs, (list, tuple)):
+            return msgs[0] if msgs else None
+        return msgs
+
+    @staticmethod
+    def _find_quality_button(msg: Any, quality: str, track_hash: str) -> Optional[str]:
+        """在消息按钮中找对应音质按钮 data：优先 ``<prefix><track_hash>``，否则任意同前缀 32hex。"""
+        prefix = QUALITY_BUTTON_PREFIX.get(quality)
+        if not prefix:
+            return None
+        btns = button_data_list(msg)
+        exact = f"{prefix}{track_hash.lower()}"
+        if exact in btns:
+            return exact
+        for d in btns:
+            if re.fullmatch(re.escape(prefix) + r"[0-9a-fA-F]{32}", d):
+                return d
+        return None
+
+    async def _ensure_lyrics_loaded(
+        self, source_message_id: int, timeout: float = 12.0
+    ) -> tuple[Any, dict]:
+        """（无锁）确保源音频消息已加载歌词：必要时点 📖，等源 bot 原地编辑后解析。"""
+        msg = await self._get_message(int(source_message_id))
+        if msg is None:
+            raise MusicSourceProtocolError(f"源音频消息不存在：id={source_message_id}")
+
+        def _parse(m: Any) -> tuple[Optional[str], str]:
+            btns = button_data_list(m)
+            lf = next((d for d in btns if re.fullmatch(r"lyricfile[0-9a-fA-F]{32}", d)), None)
+            return lf, extract_lyrics_body(_raw_text(m))
+
+        lf, body = _parse(msg)
+        if lf and body:
+            return msg, {
+                "body": body,
+                "raw_text": _raw_text(msg),
+                "message_id": int(getattr(msg, "id", source_message_id)),
+                "lyricfile_data": lf,
+                "available_qualities": parse_available_qualities(msg),
+                "elapsed_s": 0.0,
+                "already_loaded": True,
+            }
+        lyric_data = next(
+            (d for d in button_data_list(msg) if re.fullmatch(r"lyric[0-9a-fA-F]{32}", d)),
+            None,
+        )
+        if lyric_data is None and not lf:
+            raise MusicSourceProtocolError(
+                f"源音频消息没有 📖 歌词按钮（id={getattr(msg, 'id', source_message_id)}）"
+            )
+        before_text = _raw_text(msg)
+        t0 = time.monotonic()
+        if lyric_data is not None:
+            await self._callback(int(msg.id), lyric_data.encode("utf-8"))
+        deadline = time.monotonic() + max(0.5, float(timeout))
+        last = msg
+        while time.monotonic() < deadline:
+            await asyncio.sleep(0.35)
+            cur = await self._get_message(int(source_message_id))
+            if cur is None:
+                continue
+            last = cur
+            lf2, body2 = _parse(cur)
+            if (lf2 and body2) or (body2 and _raw_text(cur) != before_text) or (lf2 and _raw_text(cur) != before_text):
+                break
+        lf2, body2 = _parse(last)
+        if not body2 and not lf2:
+            raise MusicSourceTimeout(
+                f"歌词获取超时（{timeout:.0f}s 内源未返回歌词；message_id={source_message_id}）"
+            )
+        return last, {
+            "body": body2,
+            "raw_text": _raw_text(last),
+            "message_id": int(getattr(last, "id", source_message_id)),
+            "lyricfile_data": lf2,
+            "available_qualities": parse_available_qualities(last),
+            "elapsed_s": round(time.monotonic() - t0, 2),
+            "already_loaded": False,
+        }
+
+    async def get_lyrics(
+        self, track_hash: str = "", *, source_message_id: int, timeout: float = 12.0
+    ) -> dict:
+        """获取源音频消息的歌词（点 📖 → 源 bot 原地编辑消息）。
+
+        返回 ``{body, raw_text, message_id, lyricfile_data, available_qualities, elapsed_s}``；
+        若已加载过（有 lyricfile 且 body 非空）则不重复点击。超时抛 MusicSourceTimeout，
+        无消息/无按钮抛 MusicSourceProtocolError。
+        """
+        async with self._op_lock:
+            await self._ensure_connected()
+            _msg, data = await self._ensure_lyrics_loaded(int(source_message_id), timeout)
+            return data
+
+    async def get_lyric_file(
+        self,
+        track_hash: str = "",
+        *,
+        source_message_id: int,
+        dest_dir: Optional[str | os.PathLike] = None,
+        timeout: float = 15.0,
+    ) -> dict:
+        """获取完整歌词文件（先在需要时加载歌词 → 点 📄 lyricfile → 下载新到的 .lrc 文档）。
+
+        返回 ``{local_path, file_name, size, mime, message_id, caption, elapsed_s}``；
+        落盘到 ``<dest_dir 或 download_dir>/lyrics/``；超时 MusicSourceTimeout，
+        无按钮/无消息 MusicSourceProtocolError，下载失败 MusicSourceDownloadError。
+        """
+        async with self._op_lock:
+            await self._ensure_connected()
+            msg, lyr = await self._ensure_lyrics_loaded(int(source_message_id), min(float(timeout), 12.0))
+            lf = lyr.get("lyricfile_data")
+            if not lf:
+                raise MusicSourceProtocolError(
+                    f"源音频消息没有 📄 完整歌词按钮（id={getattr(msg, 'id', source_message_id)}）"
+                )
+            baseline = max(await self._baseline(), int(getattr(msg, "id", 0) or 0))
+            t0 = time.monotonic()
+            await self._callback(int(msg.id), str(lf).encode("utf-8"))
+            deadline = time.monotonic() + max(0.5, float(timeout))
+            found: Any = None
+            while time.monotonic() < deadline:
+                await asyncio.sleep(0.4)
+                msgs = await self._call_tg(
+                    lambda: self._client.get_messages(self._bot, limit=10),
+                    what="lyricfile poll",
+                )
+                for m in msgs or []:
+                    if getattr(m, "out", False):
+                        continue
+                    if int(getattr(m, "id", 0) or 0) <= baseline:
+                        continue
+                    doc = getattr(getattr(m, "media", None), "document", None)
+                    if doc is None:
+                        continue
+                    if _media_kind(m) == "audio":
+                        continue
+                    name = (_file_info(m) or {}).get("name") or _attr_filename(m) or ""
+                    if name.lower().endswith(".lrc") or _media_kind(m) == "document":
+                        found = m
+                        break
+                if found is not None:
+                    break
+            if found is None:
+                raise MusicSourceTimeout(
+                    f"完整歌词文件获取超时（{timeout:.0f}s 内未收到 .lrc 文档；message_id={source_message_id}）"
+                )
+            raw_name = (_file_info(found) or {}).get("name") or _attr_filename(found) or ""
+            if not raw_name:
+                h = track_hash or str(lf)[len("lyricfile") :]
+                raw_name = f"{(h or 'lyrics')[:8]}.lrc"
+            if not raw_name.lower().endswith(".lrc"):
+                raw_name += ".lrc"
+            safe = sanitize_filename(raw_name, fallback="lyrics.lrc")
+            if not safe.lower().endswith(".lrc"):
+                safe += ".lrc"
+            out_dir = Path(dest_dir if dest_dir is not None else self.download_dir).expanduser().resolve() / "lyrics"
+            try:
+                out_dir.mkdir(parents=True, exist_ok=True)
+            except OSError as exc:
+                raise MusicSourceDownloadError(f"无法创建歌词目录 {out_dir}: {exc}") from exc
+            local_path = out_dir / safe
+            tmp_path = out_dir / (safe + ".part")
+            try:
+                if tmp_path.exists():
+                    tmp_path.unlink()
+                dl = await asyncio.wait_for(
+                    self._client.download_media(found, file=str(tmp_path)),
+                    timeout=self.download_timeout,
+                )
+                got = Path(dl) if dl else tmp_path
+                if not got.exists():
+                    raise MusicSourceDownloadError(f"歌词文件下载后不存在：{got}")
+                size = got.stat().st_size
+                if size <= 0:
+                    raise MusicSourceDownloadError(f"歌词文件为空：{got.name}")
+                os.replace(str(got), str(local_path))
+                return {
+                    "local_path": str(local_path),
+                    "file_name": safe,
+                    "size": int(size),
+                    "mime": (_doc_info(found) or {}).get("mime") or "",
+                    "message_id": int(getattr(found, "id", 0) or 0),
+                    "caption": _raw_text(found),
+                    "elapsed_s": round(time.monotonic() - t0, 2),
+                }
+            except MusicSourceError:
+                _unlink_quietly(tmp_path)
+                raise
+            except (asyncio.TimeoutError, TimeoutError) as exc:
+                _unlink_quietly(tmp_path)
+                raise MusicSourceDownloadError(f"歌词文件下载超时：{safe}") from exc
+            except Exception as exc:
+                _unlink_quietly(tmp_path)
+                if isinstance(exc, MusicSourceDownloadError):
+                    raise
+                raise MusicSourceDownloadError(
+                    f"歌词文件下载失败：{type(exc).__name__}: {exc}"
+                ) from exc
 
     async def resolve_and_fetch(
         self,
@@ -1994,6 +2442,8 @@ class MusicSourceClient:
             "texts_before_start_audio": [_raw_text(m) for m in new if _media_kind(m) != "audio"],
         }
         if q == "mp3":
+            info["base_audio_message_id"] = getattr(base_msg, "id", None)
+            info["available_qualities"] = parse_available_qualities(base_msg)
             info["elapsed_s"] = round(time.monotonic() - t0, 2)
             return base_msg, info, first_s, None
 
@@ -2052,6 +2502,7 @@ class MusicSourceClient:
             {
                 "mode": "start+callback",
                 "base_audio_message_id": getattr(base_msg, "id", None),
+                "available_qualities": parse_available_qualities(base_msg),
                 "callback_data": btn,
                 "callback_answer": ans_dump,
                 "callback_elapsed_s": cb_el,

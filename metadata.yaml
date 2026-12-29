@@ -1,7 +1,7 @@
 name: astrbot_plugin_music_source
 display_name: QQ 音乐音源
 desc: 通过已登录的 Telegram 账号从音乐源获取 QQ 音乐音频；命令 /music <歌名>（别名 /点歌），支持 QQ 与 Telegram
-version: 1.0.0
+version: 1.1.0
 author: WolfeOvO
 astrbot_version: ">=4.29,<5"
 support_platforms:

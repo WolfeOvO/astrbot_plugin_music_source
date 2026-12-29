@@ -1,11 +1,11 @@
 # 音乐源协议说明（@VmomoVBot / MusicFinder）
 
-- 版本：v1.0（2026-12-28 实测；接口冻结；2026-12-29 补测翻页 / 同曲重复限流 / 多专辑与伪 FLAC）
+- 版本：v1.1（2026-12-28 实测；取歌核心接口冻结；2026-12-29 补测翻页 / 同曲重复限流 / 多专辑与伪 FLAC / 歌词 / 完整 lrc / 音质切换）
 - 文档定位：记录 @VmomoVBot（MusicFinder）的消息协议、实测数据与已知限制，是客户端与插件的设计依据
-- 配套客户端：仓库根 `music_source_client.py`（自包含，仅依赖 Telethon；接口约定见 §9；协议实现见 §5.5、§6.1、§16）
+- 配套客户端：仓库根 `music_source_client.py`（自包含，仅依赖 Telethon；接口约定见 §9；协议实现见 §5.5、§6.1、§16、§17）
 - 被测对象：Telegram bot **@VmomoVBot**（id `2035680002`，显示名 MusicFinder；欢迎语“欢迎使用 MusicFinder”，频道 `t.me/VmoMusic`，音乐群 `t.me/VmoMusicSearch`）
 - 测试账号：Telegram 用户账号（以 userbot session 私聊 bot；文中 uid 统一脱敏为 `<USER_ID>`）。**本文不记录任何 api_id/api_hash/session 内容**
-- 测试窗口：2026-12-28 07:16–08:17 CST（含 07:16–07:19 的前期手动测试；07:45–08:17 为协议实测）；2026-12-29 补测翻页、同曲重复限流、多专辑/伪 FLAC
+- 测试窗口：2026-12-28 07:16–08:17 CST（含 07:16–07:19 的前期手动测试；07:45–08:17 为协议实测）；2026-12-29 补测翻页、同曲重复限流、多专辑/伪 FLAC；11:22–11:34 CST 补测歌词 / 完整 lrc / 音质切换（探针）；18:05–18:07 CST 用插件真实链路复验点歌/换 HQ/歌词/完整 lrc/切回 MP3（消息 id 465–467）
 - 运行环境：Python 3.11.15 + Telethon **1.44.0**（实跑）；Python 3.12.3 仅做语法/编译检查；系统时区 Asia/Shanghai
 - 约束：**只用一个进程连接测试账号 session**；所有测试消息都真实出现在测试账号与 @VmomoVBot 的私聊里；未点广告/签到/付费；未改 BotFather 或任何 bot 配置
 
@@ -20,16 +20,20 @@
 | 最稳的程序化取歌路径 | **发文本 `/start id-<hash>`** → bot 直接回一条 mp3 音频消息（实测 0.36–1.03s；消息按钮带同一 hash，可强关联）。客户端默认走这条。 |
 | 回调 `play<hash>` | 也可用：对搜索结果消息点 `play<hash>`，`GetBotCallbackAnswerRequest` 返回 `{'message':'ok'}`，约 0.4s 后 bot 发同一条 mp3。适合已有结果消息的场景。 |
 | 裸 `/start` | 只回欢迎语（4 次实测，含一次紧跟搜索结果之后）→ **不会**重播/取歌。历史消息 20046→20047 的“裸 `/start` 后出音频”**未复现**，详见 5.4。 |
-| 回复关联 | bot **所有回复 `reply_to=None`**（不是 reply）。关联 = 请求前最新消息 id 基线 + 仅 bot 新消息 + 内容特征（音频按钮含 hash；搜索页脚回显 query）。 |
+| 回复关联 | bot **所有回复 `reply_to=None`**（不是 reply）。关联 = 请求前最新消息 id 基线 + 仅 bot 新消息 + 内容特征（音频按钮含 hash；搜索页脚回显 query）。**例外**：`📖`/`📘` 歌词切换是原地编辑原音频消息（id 不变、不新发）；`📄` 完整歌词是新发 `.lrc` document 消息（见 §17）。 |
 | 默认 mp3 | `audio/mpeg`，**3,068,588 B**（2.93 MiB），`Type: mp3`，185s，文件如 `Ditto-NewJeans_(뉴진스)-NewJeans_ OMG.mp3`；无需 VIP、不扣积分。 |
 | HQ | 按钮 `HQ`（`hq<hash>`）→ `audio/mpeg` 320k，**7,497,710–7,559,703 B**（7.15–7.21 MiB），文本 `Br: 320k`；不扣积分。 |
 | FLAC（SQ） | 按钮 `SQ`（`flac<hash>`）→ `audio/x-flac`，**24,323,002 B**（23.20 MiB），`Type: flac`；**首次点击自动开通 7 天无损会员体验**（实测时 VIP 已开通，到期 `2027-01-04 07:52:59`），先发 2 条提示文本再发音频；之后重复点击直接回音频。不扣积分。 |
 | Hi-Res | 按钮 `Hi-Res`（`hires<hash>`）→ `audio/x-flac` 2000k，**38,881,286 B**（37.08 MiB），`Br: 2000k Type: flac`；不扣积分（在 7 天体验期内）。**不是每首歌都有 Hi-Res 按钮**（如裴梨版 Ditto 只有 HQ+SQ）。 |
+| 歌词（📖） | 点音频消息的 `📖`（`lyric<hash>`）→ bot **原地编辑**该音频消息（id 不变）：base caption + `\n\n` + 歌词节选 + `\n\n点击下方 📄 图标可下载歌词文件。`；`📖` 换为 `📘 hiddenlyric<hash>` + `📄 lyricfile<hash>`（音质按钮保留）；≤3s 生效，callback answer `{'message':'ok'}`。再点 `📘` 恢复 base（已实测）。 |
+| 歌词节选 | 聊天内为节选：我会等 body 204 字（自然收尾「美梦会提前到达」）；晴天 body 651 字（含 `<b>词：周杰伦</b>` 等 8 个字面标签）、末行截断在「…说了拜」。bot 不追加截断标记；插件展示时固定追加 `===后续歌词已截断===`；完整版见 `.lrc`（见 §17.3）。 |
+| 完整 lrc（📄） | 点 `📄`（`lyricfile<hash>`）→ bot **新发**一条 document：`mime=''`、无按钮、文件名 `<歌名>-<歌手>.lrc`、size 2,352 B（我会等）/2,485 B（晴天，仅元数据）、caption `<歌名> - <歌手> 歌词\n\n播放器官网: zpod.net`；下载后为 UTF-8 LRC（`[mm:ss.xx]`，我会等 55 行 / 正文 677 字）。 |
+| 音质切换 | 已有音频消息上直接点 `HQ`/`SQ`/`Hi-Res` 按钮即回**新音频消息**（无需 `/start`、无重复请求提示）；晴天 mp3 4,380,622 B → HQ 10,901,086 B / SQ 31,430,143 B；我会等仅 HQ/SQ（见 §17.6）。 |
 | 积分 | **没有任何操作扣积分**。搜索反而 **+1**，带约 **60 秒冷却**（实测 1.8s/34s 间隔 → +0；65s 间隔 → +1；131s → +1；冷却窗口 35–65s）；mp3 播放、`play` 回调、HQ/FLAC/Hi-Res 全部 **0**。签到 +10 是 07:19 手动做的，客户端**不**签到。08:17 实测积分 **19**。 |
 | 频控 | Telegram `messages.getHistory` 以 ~5–7 次/秒轮询会被限流（单次阻塞 16–25s；Telethon 自动 sleep）→ 客户端改用 **NewMessage 事件为主 + 低频兜底轮询**。2 连发 `/start`（间隔 0.15s）无 `FLOOD_WAIT`、无 bot 限流文本，两条音频都回。更高频/批量未测。 |
 | bot-to-bot | Bot API 侧 bot 私聊 @VmomoVBot 被 Telegram 硬拦（`400 USER_BOT_TO_BOT_DISABLED`，已实测；本协议不再重复）；inline 查询不可用。**必须用用户 session（userbot）**。前端 bot 只能负责用户侧交互，不能直接私聊 @VmomoVBot。 |
 | 公开 HTTP API / 上游 | **未找到**。GitHub 仓库/issue 搜 `VmomoVBot`、`VmoMusic` 均 0 命中；通用 `MusicFinder` 仓库全是无关项目；DDG 验证码、Bing 返回无关结果、`t.me/s/VmoMusic` 抓取超时；bot 文本无任何 HTTP 端点；音频经 Telegram DC 文件下发（20047 `dc_id=5`），不是 HTTP。见第 8 节。 |
-| 主要限制 | 单账号 session 必须独占；账号持有人的手机会看到所有自动化消息；同一 hash 并发/同 query 并发的手动操作无法 100% 区分；`/artist` 未实现（翻页已于 2026-12-29 补测并实现，见 §4.2/§16）；无结果/会员到期/无效 hash 的真实错误文本未观测；FLAC/Hi-Res 下载慢（实测 0.75–1.3 MB/s）。 |
+| 主要限制 | 单账号 session 必须独占；账号持有人的手机会看到所有自动化消息；同一 hash 并发/同 query 并发的手动操作无法 100% 区分；`/artist` 未实现（翻页已于 2026-12-29 补测并实现，见 §4.2/§16）；无结果/会员到期/无效 hash 的真实错误文本未观测；FLAC/Hi-Res 下载慢（实测 0.75–1.3 MB/s）；歌词为源节选（完整版仅 `.lrc`）、`favorite` 按钮仍未点、旧音频消息按钮长期有效性未测。 |
 
 ---
 
@@ -42,9 +46,9 @@
 - 08:13–08:15 客户端 e2e：`e2e "ditto"`（20102–20105，mp3 落盘）、`fetch 06bc… --quality hq`（20106–20108，HQ 落盘）、`account`（20109/20110，17 分）。
 - 08:16–08:17 积分冷却实验（17→18→18→19，见 §7.1）：基线 17 → 搜索 A 18（+1）→ 1.8s 后搜索 B 18（+0）→ 等 65s → 搜索 C 19（+1）。
 - 全程只有一个 Telethon 进程连接测试账号 session；每次脚本结束 `disconnect()`；08:33 只读导出时间线后再断开。**收尾时无残留进程。**
-- 2026-12-29 补测：翻页（Next/Prev 原地编辑，见 §4.2/§16）、同曲重复请求限流（§16）、多专辑/伪 FLAC（§6.1/§16）。
+- 2026-12-29 补测：翻页（Next/Prev 原地编辑，见 §4.2/§16）、同曲重复请求限流（§16）、多专辑/伪 FLAC（§6.1/§16）；11:22–11:34 CST 歌词 / 完整 lrc / 音质切换探针（消息 id 428–453，见 §17）。
 
-> 暴露面提醒：这些测试在测试账号与 @VmomoVBot 的真实私聊里留下了约 40 条消息（含 2 条 23.2MB flac、1 条 38.9MB hires、若干 mp3/hq）。未删除（删除会破坏可复核性）；如需清理可在手机端删除或让客户端后续支持（未实现）。
+> 暴露面提醒：截至 2026-12-29 补测，这些测试在测试账号与 @VmomoVBot 的真实私聊里留下了 70+ 条消息（含多首 mp3/hq/flac/hires、晴天 HQ/SQ、Peaches 多专辑、多个 `.lrc` 文件；最新消息 id 约 467，后续验证略增）。未删除（删除会破坏可复核性）；如需清理可在手机端删除或让客户端后续支持（未实现）。
 
 ---
 
@@ -397,6 +401,14 @@ class MusicSourceClient:
     async def fetch(self, track_hash: str, quality: str = "mp3", dest_dir=None, *,
                     timeout=None, download=True, track: Track | None = None,
                     retries=None) -> AudioResult
+    async def fetch_existing(self, track_hash: str, quality: str = "mp3", *,
+                             source_message_id: int, base_message_id: int | None = None,
+                             dest_dir=None, timeout=None, download=True,
+                             track: Track | None = None) -> AudioResult   # 二期：不重发 /start
+    async def get_lyrics(self, track_hash: str = "", *, source_message_id: int,
+                         timeout: float = 12.0) -> dict                    # 二期：📖 歌词
+    async def get_lyric_file(self, track_hash: str = "", *, source_message_id: int,
+                             dest_dir=None, timeout: float = 15.0) -> dict  # 二期：📄 完整 .lrc
     async def resolve_and_fetch(self, query: str, *, index=1, quality="mp3",
                                 dest_dir=None, timeout=None, download=True) -> AudioResult
     async def account(self, *, timeout=None) -> dict
@@ -412,6 +424,7 @@ class MusicSourceClient:
 - `search()` 无结果返回 `[]`（CLI 退出码 2）；`resolve_and_fetch()` 无结果/越界抛 `MusicSourceNotFound`。
 - `account()`：发一条 `/vip`，返回 `{'user_id','vip','vip_expires','points','language','raw','message_id','elapsed_s'}`（`user_id` 字段与 `raw` 含原始 uid，输出/入库前请用 `redact_obj(obj, uid)` 脱敏为 `<USER_ID>`）。**每次调用会在聊天里发一条 `/vip`**，不要高频轮询；积分/会员状态建议缓存 ≥60s。
 - `client.last_search`：最近一次搜索的 `{query,message_id,page,tracks,raw,text,buttons,sent_message_id,elapsed_s,first_reply_s,...}`（调试/审计；含原始按钮，输出前脱敏；翻页还会更新 `page`/`tracks`/`buttons`/`page_elapsed_s`）。
+- **二期（2026-12-29 晚）**：`fetch_existing` / `get_lyrics` / `get_lyric_file` 见 §17.7；`AudioResult.available_qualities`（仅 `hires`/`hq`/`flac` 子集，按 Hi-Res→HQ→SQ 顺序，不含 mp3）与 `AudioResult.base_message_id`（原始 mp3 消息 id）；`fetch()` 也会填这两个字段。纯函数 `parse_available_qualities(msg_or_data)` 与 `extract_lyrics_body(raw_text)` 供解析/测试。
 
 数据类（字段名稳定）：
 
@@ -449,6 +462,8 @@ class AudioResult:
     track_hash: str = ""
     message_id: int | None = None
     track: Track | None = None
+    available_qualities: list[str] = []   # 二期：源音频消息按钮可用档位（hires/hq/flac 子集）
+    base_message_id: int | None = None    # 二期：原始 mp3 base 消息 id（切回 MP3 / 切换锚点）
     # .to_dict(redact=True)
 ```
 
@@ -605,7 +620,9 @@ account() → {'points': 19, 'vip': '已开通', 'vip_expires': '2027-01-04 07:5
 - [ ] 积分用途/扣除场景（积分商城、开通会员）、每日搜索奖励上限/冷却精确值（仅知 35–65s 窗口，疑似 60s）
 - [ ] 其他曲目的按钮集合（是否都有 HQ/SQ、何时有 Hi-Res）、按钮/结果消息过期时间
 - [ ] `/artist`、`/vmo` 群组、`/vip` 内按钮（切换语言/账号转移/收藏/积分/签到/我的）——**未使用**
-- [ ] 媒体下载之外的“歌词/收藏”按钮（`lyric<hash>`/`favorite<hash>`）——**未点**
+- [ ] “收藏”按钮（`favorite<hash>`）——仍未点；歌词 `lyric` / 隐藏歌词 `hiddenlyric` / 完整歌词 `lyricfile` 已实测（见 §17）
+- [ ] 无歌词/纯音乐曲目点 📖 的真实返回（是否编辑为空/提示文案）、歌词在会员到期后的行为
+- [ ] 旧音频消息上的按钮长期有效性（超时/过期后点 `📖`/`📄`/`HQ` 是否仍可用；仅验证同一会话数分钟内有效）
 - [ ] Telethon 1.42 运行时、Python 3.12 运行时（仅编译检查）、容器/其他网络环境下下载速度
 - [ ] 多进程共享 session 的具体失败形态（仅按 Telethon/SQLite 常识规避，未实测）
 - [ ] `t.me/VmoMusic/920` 正文、频道/群内是否有公开 API 说明（抓取受限）
@@ -676,5 +693,87 @@ $PY music_source_client.py account
   - 翻页只改结果列表；**音质按钮仍在选歌后的音频消息上**，与页码无关；翻页后选歌用新页的 `hash` 即可。
   - 第 2 页按钮示例：`Prev`=`pageTo1@@<数字>@@<uid>`、`Next`=`pageTo3@@<数字>@@<uid>`（`<数字>` 为每次不同的分页令牌；`<uid>` 为测试账号 uid）。
 - **同曲重复限流**：同一 hash 的 `/start` 若紧跟在一次 `/start` 后（如音质按钮缺失、插件立刻退回 mp3），bot 会回 `Please do not request the same song repeatedly.`（2026-12-29 06:40:53 实测；此前 08:01 的 2 连发 *同一 hash* 又都能回音频，触发条件未完全确定，但与播放后立刻重复请求有关）。客户端现在在 `MusicSourceQualityUnavailable` 时缓存 base mp3，插件退回 mp3 复用缓存，实测不再触发；即使漏缓存，`RATE_LIMIT_RE` 已纳入 `repeatedly` / `same song`，会归类为 `MusicSourceRateLimit`（约 8s hint_grace 后，而非等满超时按协议异常处理）。
-- **音质由用户选**：bot 侧音质是音频消息按钮（`HQ`/`SQ`/`Hi-Res`）；插件不做「先 mp3 再按钮」两段式，而是用户在下单时指定音质（如回复 `1 hq` / `1 flac`，或命令带 `--flac`），后台直接 `/start` 拿 base 音频后点对应音质按钮（等价于手动点按钮）；缺少按钮时降级 mp3 并提示可选档位。
+- **音质由用户选**：bot 侧音质是音频消息按钮（`HQ`/`SQ`/`Hi-Res`）；选歌时指定音质（如回复 `1 hq` / `1 flac`，或命令带 `--flac`）时，后台 `/start` 拿 base 音频后点对应音质按钮；**发完后的换音质**则直接在当前源音频消息上点按钮（不重发 `/start`，见 §17.6）。缺少按钮时降级 mp3 并提示可选档位。
 - **多专辑版本 / 伪 FLAC（2026-12-29 07:04 实测）**：Peaches 点 SQ 后 bot 连回 3 条，2 条真 FLAC 的 hash 变了、原 hash 那条是原 mp3 重标 `Type: flac`。旧逻辑按 hash 选到伪 FLAC 后因 mime 校验失败报「异常内容」。现 `_collect_more` + `_pick_quality_audio` 选真 FLAC（体积最小者），插件提示所选专辑版本（如「Justice (中国豪华特别版)」20.87M）；只有伪 FLAC 时按 mp3 发送并提示。
+
+---
+
+## 17. 2026-12-29 晚补测：歌词（📖）/ 完整 lrc（📄）/ 音质切换（二期）
+
+> 实测方式：短暂停 AstrBot 释放 userbot session，用一次性 session 拷贝在 `astrbot` 镜像里跑探针（`lyric_probe2/3/4/5` 与插件真实链路 `plugin_probe6`）；只对 @VmomoVBot 发真实消息，未点广告/签到/付费。消息 id 为测试账号与 bot 私聊的真实 id（该时段 428–467）。
+
+### 17.1 歌词按钮 `📖`（`lyric<hash>`）：原地编辑音频消息
+
+- 在**任一音频消息**（mp3 / hq / flac / hires）上点 `📖`（`lyric<hash>`，callback answer `{'message':'ok'}`，`alert=False`）→ bot **原地编辑**该音频消息（**id 不变**、`edit_date` 更新；不新发消息）：
+  - 文本 = `base caption + "\n\n" + 歌词节选 + "\n\n点击下方 📄 图标可下载歌词文件。"`
+  - 按钮：`📖` 被替换为 `📘 hiddenlyric<hash>` + `📄 lyricfile<hash>`；`🗑 close`、`🤍 favorite` 与音质按钮（`Hi-Res`/`HQ`/`SQ`）保留。
+- 生效时间：点击后 ≤3s 可见编辑（探针在 3.1s 轮询时已看到新文本）；多次/不同曲目实测一致（我会等、晴天）。
+- 注意：编辑后的 caption 会包含**字面 HTML 标签**（如 `<b>词：周杰伦</b>`）；Telethon `raw_text` 所见即如此，插件展示时应去掉 `</?b>` 等标签。base caption 与歌词之间用 `\n\n` 分隔。
+
+### 17.2 歌词节选与截断
+
+- bot 聊天内歌词是**节选**（不是完整歌词）：
+  - 我会等（承桓，hash `0819af03…`）：body **204 字**（自然收尾「美梦会提前到达」）；完整 `.lrc` 正文 677 字 → 聊天版只是部分；
+  - 晴天（周杰伦，hash `528ebf4c…`）：body **651 字**，末行被截断在「…但故事的最后你好像还是说了**拜**」（完整应为「拜拜」）；body 含 8 个字面 `<b>…</b>` 标签（词/曲/合声/合声编写）。
+- **bot 不追加任何截断标记**；`===后续歌词已截断===` 是**插件层**固定追加的提示（本项目约定），后接「📄 回复「📄」下载完整歌词文件（.lrc）」。
+- 提取规则（`extract_lyrics_body`）：去尾部 `\n\n点击下方 📄 图标可下载歌词文件。` → 取首个 `\n\n` 之后 → 去 `<b>/<i>/<u>/<strong>/<em>` 等字面标签 → strip；base caption（无空行）返回 `""`。正文里的标题/制作信息行（如 `晴天 - 周杰伦 (Jay Chou)`）保留。
+
+### 17.3 完整歌词文件 `📄`（`lyricfile<hash>`）
+
+- 仅在歌词已加载（消息被 📖 编辑后）时出现；在**该音频消息**上点 `📄`（`lyricfile<hash>`，answer `ok`）→ bot **新发**一条 document 消息（id > 音频消息；不是编辑）：
+  - `mime` 字段为空（Telethon `document.mime_type=''`）；无按钮；
+  - 文件名：`我会等-承桓.lrc` / `晴天-周杰伦.lrc`；size 2,352 B（我会等）/ 2,485 B（晴天）；
+  - caption：`<歌名> - <歌手> 歌词\n\n播放器官网: zpod.net`；
+  - 下载后为 UTF-8 LRC 文本（我会等 55 行 / 2,352 B；`[00:00.00] 作词 : 路夕月` … `[03:08.85]总有一天 会预先到达`；末尾无换行）。LRC 与聊天歌词可能来自不同歌词版本（措辞不同，见 17.2），以 `.lrc` 为准。
+- 点击 `📄` 不需要再次点 `📖`；但若消息处于 base 状态（无 `📄`），客户端 `get_lyric_file` 会先自动点 `📖` 再点 `📄`。
+- 实测（插件链路）：点 `📄` 后约 0.3–1s 收到 `.lrc` 消息并下载成功（2,352 B）；随后用 `File` 组件发回用户（QQ 文件消息 / TG document）。
+
+### 17.4 隐藏歌词 `📘`（`hiddenlyric<hash>`）
+
+- 歌词已加载后点 `📘` → bot 再次**原地编辑**该消息：caption 恢复为 base（仅元数据），按钮恢复为 `📖` + 音质按钮（`📘`/`📄` 消失）。即 `📘` 是「收起/隐藏歌词」开关（实测 我会等 445：编辑后 294 字 → 点 📘 后回到 69 字 base）。插件二期未暴露该按钮；需要时可再点 `📖` 重新加载。
+
+### 17.5 音频消息按钮（含歌词后）
+
+- base/任一音质音频消息：`🗑 close@<uid>`、`📖 lyric<hash>`、`🤍 favorite<hash>`、按曲目可用的 `Hi-Res hires<hash>`、`HQ hq<hash>`、`SQ flac<hash>`。
+- 点 `📖` 后：`📖` 变为 `📘 hiddenlyric<hash>` + `📄 lyricfile<hash>`（音质按钮保留）。
+- 点音质按钮**不会**编辑原消息，而是**新发**一条对应音质的音频消息（新消息按钮仍带 `lyric/favorite/音质` 同 hash，可继续点歌词或再切音质）；`📖` 只作用于被点的那条消息。
+- 实测按钮集合：我会等（承桓）只有 `HQ`/`SQ`（无 Hi-Res）；晴天（周杰伦）有 `Hi-Res`/`HQ`/`SQ`。
+
+### 17.6 音质切换：在已有音频消息上直接点（不重发 `/start`）
+
+- 在**当前/已有音频消息**上直接点 `HQ`/`SQ`/`Hi-Res` → callback `ok` → bot 新发一条对应音质音频消息（约 1–2s 收到消息；下载耗时另计）：
+  - 晴天（周杰伦）：mp3 4,380,622 B；`HQ` 10,901,086 B（`Br: 320k`，10.40M，文件名 `晴天-周杰伦-HQ.mp3`）；`SQ` 31,430,143 B（`Type: flac`，29.97M，文件名 `晴天-周杰伦-HQ.flac`，2 次独立回调均成功）；`Hi-Res` 按钮存在（未下载，按既往 ~38.9M）。
+  - 我会等（承桓）：mp3 3,531,937 B；`HQ` 7,898,405 B（7.53 MB）；`SQ` 未下载（按钮存在）。
+- 新消息按钮仍带同一 hash 的 `lyric`/音质按钮；多专辑/伪 FLAC 处理同 §6.1/§16（`_pick_quality_audio` 选真 FLAC）。
+- 与 `/start` 重复请求的区别：直接点已有消息按钮不会触发 `Please do not request the same song repeatedly.`；因此插件「听后换音质」采用 `fetch_existing`（不重发 `/start`），而选歌时首次取高音质仍走 `/start` + 按钮（§16）。
+- 切回 MP3：无 mp3 按钮，直接下载原始 base mp3 消息的媒体（base 消息被歌词编辑后媒体仍是原 mp3；id 不变）；实测下载 3,531,937 B 成功。
+
+### 17.7 客户端接口与插件行为（二期）
+
+```python
+# 纯函数
+parse_available_qualities(msg_or_data) -> list[str]   # 仅 hires/hq/flac 子集，固定顺序
+extract_lyrics_body(raw_text) -> str                  # 去 metadata/footer/字面标签；base → ""
+```
+
+- `AudioResult.available_qualities` / `base_message_id`：`fetch()`（mp3 与高音质）均填；`fetch_existing` 亦填。
+- `fetch_existing(track_hash, quality, *, source_message_id, base_message_id=None, ...)`：
+  - `quality='mp3'`：下载 `base_message_id or source_message_id` 的 base mp3（不点按钮、不 `/start`）；
+  - 高音质：以 `source_message_id` 为锚消息，找 `<prefix><hash>` 按钮（优先精确 hash，其次同前缀 32hex）→ 点 → `_wait_for` + `_collect_more` + `_pick_quality_audio` → 下载；缺按钮抛 `MusicSourceQualityUnavailable(available=...)`；mime 不符按实际容器降级（`fallback_from`）。
+- `get_lyrics(track_hash="", *, source_message_id, timeout=12.0)` → `{body, raw_text, message_id, lyricfile_data, available_qualities, elapsed_s}`；已加载（有 lyricfile 且 body 非空）不重复点击；否则点 `📖` 后每 0.35s `get_messages(ids=[msg.id])` 等原地编辑（12s 超时 → `MusicSourceTimeout`；无按钮/无消息 → `MusicSourceProtocolError`）。
+- `get_lyric_file(track_hash="", *, source_message_id, dest_dir=None, timeout=15.0)` → `{local_path, file_name, size, mime, message_id, caption, elapsed_s}`；必要时先自动加载歌词 → 点 `📄` → 每 0.4s 查 `get_messages(limit=10)` 找 `id>baseline` 的非音频 document（`.lrc`）→ 下载到 `<dest_dir 或 download_dir>/lyrics/<name>.lrc`（`.part` → `os.replace`，校验 size>0）。
+- 插件层（`main.py`）行为：
+  - QQ 上媒体顺序：`正在获取` → `📂文件稍大，拉取到QQ需要点时间，稍安勿躁~`（每次、仅 QQ）→ `record` → `File` → **两者都结束后**说明文字 → 听后提示；`both` 两者都失败时不发说明文字（只发回退文案）。
+  - 听后提示：`🎚️ 可选音质：<按按钮可用档位>（回复「hi-res」「hq」「sq」切换）` + `📖 看歌词：回复「📖」`；无更高音质时只发歌词行。
+  - 听后上下文按「会话 + 发送者」隔离、固定 30 分钟（`ACTIVE_TTL=1800`）；回复 `hi-res`/`hq`/`sq`/`mp3`/`flac`/`hires`/`无损`… 或 `1 hq`、`/music hq`、`/music 1 --flac` 换音质；`📖`/`歌词`/`/music 歌词` 看歌词；`📄`/`lrc`/`/music 📄` 下载 `.lrc`；`取消` 清除。新搜索清空旧上下文。
+  - 换音质后源消息更新为新音质消息，后续 `📖`/`📄` 自动作用到最新源消息；旧消息仍在。
+  - 插件固定追加 `===后续歌词已截断===` 与 `📄 回复「📄」下载完整歌词文件（.lrc）`（`build_lyric_text`）；`📘` 未暴露；`🤍` 未实现。
+
+### 17.8 二期未验证 / 限制
+
+- `favorite<hash>`（🤍）仍未点；`close@uid` 仍不参与关联。
+- 无歌词/纯音乐曲目点 📖 的真实返回未测；歌词节选的实际截断规则（字数/行数/来源）未逆出，只按实测观察固定追加截断标记。
+- 旧音频消息按钮的长期有效性未测（只验证同一会话数分钟内可继续点 `📖`/`📄`/音质；多久过期未知）。
+- `.lrc` 内容版本可能与聊天歌词不同（§17.2/17.3）；LRC 中水印/署名行为由源决定，插件不改写内容。
+- 16 秒级超时/重试未在弱网下系统压测；`get_lyrics`/`get_lyric_file` 的 12s/15s 超时为经验值（实测 0.3–3s 内完成）。
+- 插件真实链路验收（18:05–18:07）用假 event 驱动 `main.py` + 真实 `MusicSourceClient`，覆盖点歌→换 HQ→歌词→`.lrc`→切回 MP3→不可用档位；**QQ/TG 实际平台收发**由线上 QQ 实测（TG 前端 bot 当前 token 失效，见交付说明）。`on_any_message`/`cmd_music` 分发由 69 项离线单测覆盖。

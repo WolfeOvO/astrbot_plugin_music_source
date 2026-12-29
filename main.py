@@ -60,7 +60,7 @@ from .music_source_client import (
 )
 
 PLUGIN_NAME = "astrbot_plugin_music_source"
-PLUGIN_VERSION = "1.0.0"
+PLUGIN_VERSION = "1.1.0"
 #: 默认音乐源机器人（可在插件配置 source_bot 覆盖；不是前端 bot）。
 SOURCE_BOT_USERNAME = "VmomoVBot"
 
@@ -359,6 +359,112 @@ def build_fallback_text(track: Track, audio: Optional[AudioResult] = None) -> st
     return "\n".join(lines)
 
 
+#: 发送音频后可继续回复「换音质 / 看歌词 / 下载完整歌词」的上下文有效期（秒）。
+ACTIVE_TTL = 1800
+
+#: QQ 发送语音/文件前的固定提示（用户要求：QQ 每次都发，且必须在语音/文件之前）。
+QQ_SLOW_HINT = "📂文件稍大，拉取到QQ需要点时间，稍安勿躁~"
+
+#: 源音频消息按钮上的音质（Hi-Res / HQ / SQ）→ 展示名与推荐回复词。
+_ACTIVE_QUALITY_ORDER = ("hires", "hq", "flac")
+_ACTIVE_QUALITY_LABELS = {"hires": "Hi-Res", "hq": "HQ", "flac": "SQ"}
+_ACTIVE_QUALITY_KEYS = {"hires": "hi-res", "hq": "hq", "flac": "sq"}
+
+_LYRIC_REPLY_WORDS = {"📖", "📖歌词", "歌词", "看歌词", "lyric", "lyrics"}
+_LRC_REPLY_WORDS = {
+    "📄", "📄歌词", "lrc", "歌词文件", "完整歌词", "完整版歌词",
+    "完整歌词文件", "下载歌词", "歌词下载",
+}
+
+
+def _norm_reply(text: str) -> str:
+    """规范化回复：去首尾空白/变体选择符并转小写（保留 emoji 本体）。"""
+    return (text or "").strip().replace("\ufe0f", "").replace("\ufe0e", "").lower()
+
+
+def is_lyric_reply(text: str) -> bool:
+    """是否「看歌词」回复：``📖`` / ``歌词`` / ``看歌词`` / ``lyric``（可带 📖）。"""
+    t = _norm_reply(text)
+    if not t:
+        return False
+    if t in _LYRIC_REPLY_WORDS:
+        return True
+    if "📖" in t and "📄" not in t:
+        return t.replace("📖", "").strip() in ("", "歌词", "看歌词", "lyric", "lyrics")
+    return False
+
+
+def is_lrc_reply(text: str) -> bool:
+    """是否「下载完整歌词文件」回复：``📄`` / ``lrc`` / ``完整歌词``（可带 📄）。"""
+    t = _norm_reply(text)
+    if not t:
+        return False
+    if t in _LRC_REPLY_WORDS:
+        return True
+    if "📄" in t and "📖" not in t:
+        return t.replace("📄", "").strip() in (
+            "", "歌词", "lrc", "歌词文件", "完整歌词", "完整版歌词", "完整歌词文件", "下载歌词",
+        )
+    return False
+
+
+def parse_quality_reply(text: str) -> Optional[str]:
+    """解析发送音频后的换音质回复：``hq`` / ``hi-res`` / ``sq`` / ``flac`` / ``1 hq`` / ``1 --flac`` 等。"""
+    toks = (text or "").strip().split()
+    if not toks:
+        return None
+    if len(toks) == 1:
+        return quality_from_token(toks[0])
+    if len(toks) == 2 and _parse_index_token(toks[0]) is not None:
+        return quality_from_token(toks[1])
+    return None
+
+
+def _available_quality_text(available: list[str]) -> str:
+    labels = [
+        _ACTIVE_QUALITY_LABELS[q]
+        for q in _ACTIVE_QUALITY_ORDER
+        if q in (available or [])
+    ]
+    return " / ".join(labels) if labels else "无"
+
+
+def build_action_hint(available: list[str]) -> str:
+    """音频发送后的后续操作提示：按源按钮可用音质 + 看歌词入口。"""
+    lines: list[str] = []
+    quals = [q for q in _ACTIVE_QUALITY_ORDER if q in (available or [])]
+    if quals:
+        labels = " / ".join(_ACTIVE_QUALITY_LABELS[q] for q in quals)
+        replies = "".join("「" + _ACTIVE_QUALITY_KEYS[q] + "」" for q in quals)
+        lines.append(f"🎚️ 可选音质：{labels}（回复{replies}切换）")
+    lines.append("📖 看歌词：回复「📖」")
+    return "\n".join(lines)
+
+
+def build_lyric_text(title: str, artist: str, body: str) -> str:
+    """歌词消息：标题 + 歌词节选 + 截断标记 + 完整版入口。"""
+    title = (title or "未知歌曲").strip()
+    artist = (artist or "未知歌手").strip()
+    body = (body or "").strip()
+    head = f"📖 {title} — {artist}"
+    if not body:
+        return (
+            f"{head}\n\n"
+            "（未获取到歌词内容）\n"
+            "📄 回复「📄」下载完整歌词文件（.lrc）"
+        )
+    return (
+        f"{head}\n\n"
+        f"{body}\n\n"
+        "===后续歌词已截断===\n"
+        "📄 回复「📄」下载完整歌词文件（.lrc）"
+    )
+
+
+def build_lrc_caption(file_name: str) -> str:
+    return f"📄 完整歌词文件：{file_name}"
+
+
 def build_help_text(
     default_quality: str = "mp3", select_timeout: int = 90, max_results: int = 10
 ) -> str:
@@ -378,6 +484,11 @@ def build_help_text(
         "  回复 1 flac / 1 hq       选第 1 首并指定音质（mp3 / hq / hires / flac）\n"
         "  ⬅️ 上一页 / ➡️ 下一页      翻搜索结果页（也可发 /music 下一页）\n"
         "  回复「取消」             放弃本次选择\n"
+        "\n"
+        "🎚️ 听后操作（发送音频后 30 分钟内有效）\n"
+        "  回复 hi-res / hq / sq / mp3  切换当前曲目音质（以曲目实际可用为准）\n"
+        "  回复 📖 / 歌词              查看歌词（节选；完整版见下）\n"
+        "  回复 📄 / lrc               下载完整歌词文件（.lrc）\n"
         "\n"
         "👤 其它\n"
         "  /music 状态              查看账户积分 / VIP\n"
@@ -406,6 +517,21 @@ class PendingSelection:
     page: int = 1
 
 
+@dataclass
+class ActiveContext:
+    """发送音频后的上下文：用于换音质 / 看歌词 / 下载完整歌词。"""
+
+    key: str
+    track: Track
+    query: str
+    quality: str
+    audio: AudioResult
+    source_message_id: int
+    base_message_id: Optional[int]
+    available: list[str] = field(default_factory=list)
+    expires_at: float = 0.0
+
+
 @register(
     PLUGIN_NAME,
     "WolfeOvO",
@@ -420,6 +546,7 @@ class MusicSourcePlugin(Star):
         self._config = config or {}
         self._data_dir = Path(get_astrbot_plugin_data_path()) / PLUGIN_NAME
         self._pending: dict[str, PendingSelection] = {}
+        self._active: dict[str, ActiveContext] = {}
         self._client: Optional[MusicSourceClient] = None
         self._client_lock = asyncio.Lock()
         self._closing = False
@@ -713,7 +840,10 @@ class MusicSourcePlugin(Star):
         tg = getattr(client, "_client", None)
         if tg is None:
             raise RuntimeError("telethon client unavailable")
-        ent = await tg.get_entity(front)
+        try:
+            ent = await tg.get_entity(f"@{front}")
+        except Exception:
+            ent = await tg.get_entity(front)
         await tg.send_message(ent, text)
         logger.info(f"[music_source-e2e] 已用用户账号向 @{front} 发送: {text[:100]!r}")
 
@@ -820,6 +950,21 @@ class MusicSourcePlugin(Star):
         for k in [k for k, v in self._pending.items() if now > v.expires_at]:
             self._pending.pop(k, None)
 
+    def _get_active(self, key: str) -> Optional[ActiveContext]:
+        """取发送后的上下文；过期自动清理。"""
+        ctx = self._active.get(key)
+        if ctx is None:
+            return None
+        if time.time() > ctx.expires_at:
+            self._active.pop(key, None)
+            return None
+        return ctx
+
+    def _prune_active(self) -> None:
+        now = time.time()
+        for k in [k for k, v in self._active.items() if now > v.expires_at]:
+            self._active.pop(k, None)
+
     # ---- 发送辅助 ---------------------------------------------------------
 
     async def _send_plain(self, event: AstrMessageEvent, text: str) -> None:
@@ -895,28 +1040,25 @@ class MusicSourcePlugin(Star):
     async def _send_audio_qq(
         self, event: AstrMessageEvent, audio: AudioResult, mode: str
     ) -> bool:
-        """QQ(aiocqhttp/NapCat) 发送（先发说明文字，再按 ``mode`` 发媒体）：
+        """QQ(aiocqhttp/NapCat) 发送：先按 ``mode`` 发媒体，全部结束后再发说明文字。
 
-        - ``both``：语音 + 文件都发（先语音 record，再文件 File 组件；任一送达即成功）。
+        - ``both``：语音 record + 文件 File 都发；**等两者都结束**（含回执超时）后才发说明。
         - ``auto``：语音优先（OneBot ``record`` 直传本地文件，走共享卷
           /AstrBot/data，NapCat 可直接读，避免 Record 组件转 wav/base64 的
-          巨大开销）；record 明确失败才退回 File 组件（QQ 文件消息）。
-        - ``voice``：仅语音（失败退 File）。
-        - ``file``：仅文件消息（说明文字 + File 组件一起发）。
+          巨大开销）；record 明确失败才退回 File 组件；结束后发说明。
+        - ``voice``：仅语音（失败退 File）；结束后发说明。
+        - ``file``：仅文件；发送成功后发说明。
+        媒体发送失败时由上层发中性回退文案（含歌名/歌手/大小/音质）。
         """
         path = self._audio_path(audio)
         if path is None:
             return False
         caption = build_caption(audio)
-        caption_sent = False
 
         async def send_caption() -> None:
-            nonlocal caption_sent
-            if caption_sent:
-                return
+            """等语音/文件都结束后再发说明文字（用户要求：媒体结束前不出文字）。"""
             try:
                 await event.send(event.plain_result(caption))
-                caption_sent = True
             except Exception as e:
                 logger.warning(f"[music_source] QQ 发送说明文字失败: {e!r}")
 
@@ -937,7 +1079,6 @@ class MusicSourcePlugin(Star):
             """发 OneBot 语音（record）；NapCat 回执超时按已送达。"""
             if api is None or not hasattr(api, "call_action") or not target:
                 return False
-            await send_caption()
             try:
                 res = await api.call_action(
                     action,
@@ -958,10 +1099,7 @@ class MusicSourcePlugin(Star):
         async def send_file() -> bool:
             """发 File 组件（QQ 文件消息）；NapCat 回执超时按已送达。"""
             try:
-                chain: list[Any] = []
-                if not caption_sent:
-                    chain.append(Plain(caption + "\n"))
-                chain.append(File(name=audio.file_name or path.name, file=str(path)))
+                chain = [File(name=audio.file_name or path.name, file=str(path))]
                 await event.send(event.chain_result(chain))
                 logger.info(f"[music_source] QQ File 已发送: {path.name}")
                 return True
@@ -974,24 +1112,46 @@ class MusicSourcePlugin(Star):
                 logger.warning(f"[music_source] QQ File 发送失败: {e!r}")
                 return False
 
+        media_ok = False
         if mode in ("auto", "voice", "both"):
             voice_ok = await send_record()
-            if mode != "both":
-                if voice_ok:
-                    return True
-                logger.info("[music_source] QQ record 未成功，退回文件消息")
-            else:
-                # 语音 + 文件都发：语音超时/失败也继续发文件；任一送达即算成功。
+            if mode == "both":
+                # 语音 + 文件都发：等两者都结束（含回执超时/失败）后再出说明文字。
                 file_ok = await send_file()
-                if voice_ok or file_ok:
-                    if not file_ok:
-                        logger.warning("[music_source] QQ 语音已发但文件未发成功（both 模式）")
-                    return True
-                logger.warning("[music_source] QQ 语音与文件均发送失败（both 模式）")
-                return False
+                media_ok = voice_ok or file_ok
+                if voice_ok and not file_ok:
+                    logger.warning("[music_source] QQ 语音已发但文件未发成功（both 模式）")
+                elif not media_ok:
+                    logger.warning("[music_source] QQ 语音与文件均发送失败（both 模式）")
+            elif voice_ok:
+                media_ok = True
+            else:
+                logger.info("[music_source] QQ record 未成功，退回文件消息")
+                media_ok = await send_file()
+        else:
+            media_ok = await send_file()
 
-        # file 模式，或 auto/voice 下 record 明确失败后的兜底
-        return await send_file()
+        if media_ok:
+            await send_caption()
+        return media_ok
+
+    async def _send_document(
+        self, event: AstrMessageEvent, path: str, name: str, caption: str
+    ) -> bool:
+        """发送一份文档（如 .lrc 歌词文件）；QQ 回执超时按已送达。"""
+        p = Path(path) if path else None
+        if p is None or not p.is_file():
+            return False
+        try:
+            chain = [Plain(caption + "\n"), File(name=name, file=str(p))]
+            await event.send(event.chain_result(chain))
+            return True
+        except Exception as e:
+            if event.get_platform_name() == "aiocqhttp" and self._is_qq_ack_timeout(e):
+                logger.warning(f"[music_source] 歌词文件已发出但 NapCat 回执超时（按成功处理）: {e!r}")
+                return True
+            logger.warning(f"[music_source] 发送歌词文件失败: {e!r}")
+            return False
 
     async def _send_audio_generic(
         self, event: AstrMessageEvent, audio: AudioResult
@@ -1122,6 +1282,8 @@ class MusicSourcePlugin(Star):
     async def _search_and_list(
         self, event: AstrMessageEvent, query: str, direct_index: Optional[int], quality: str
     ) -> None:
+        # 新搜索开始时清掉上一首的听后上下文，避免「换音质/看歌词」误作用到旧歌。
+        self._active.pop(self._pending_key(event), None)
         await self._cleanup_old_files()
         try:
             client = await self._get_client()
@@ -1194,31 +1356,63 @@ class MusicSourcePlugin(Star):
         )
 
     async def _fetch_and_send(
-        self, event: AstrMessageEvent, track: Track, quality: str, query: str = ""
-    ) -> None:
+        self,
+        event: AstrMessageEvent,
+        track: Track,
+        quality: str,
+        query: str = "",
+        *,
+        anchor_message_id: Optional[int] = None,
+        base_message_id: Optional[int] = None,
+    ) -> Optional[AudioResult]:
+        """取歌并发送；成功后记录发送后上下文并给出换音质/看歌词提示。"""
         quality = normalize_quality(quality or "mp3")
         label = QUALITY_LABELS.get(quality, quality)
         title = (track.title or "未知歌曲").strip()
         artist = (track.artist or "未知歌手").strip()
         await self._send_plain(event, f"🎵 正在获取：{title} — {artist}（{label}）…")
+        platform = event.get_platform_name()
+        if platform == "aiocqhttp":
+            # 用户要求：QQ 每次都先发这条；且必须等语音+文件都结束才发说明文字。
+            await self._send_plain(event, QQ_SLOW_HINT)
         fallback_notified = False
         try:
             client = await self._get_client()
             try:
-                audio = await client.fetch(
-                    track.hash, quality=quality, dest_dir=self._download_dir(), track=track
-                )
+                if anchor_message_id is not None:
+                    audio = await client.fetch_existing(
+                        track.hash,
+                        quality=quality,
+                        source_message_id=anchor_message_id,
+                        base_message_id=base_message_id,
+                        dest_dir=self._download_dir(),
+                        track=track,
+                    )
+                else:
+                    audio = await client.fetch(
+                        track.hash, quality=quality, dest_dir=self._download_dir(), track=track
+                    )
             except MusicSourceQualityUnavailable as e:
                 if quality != "mp3":
                     avail = getattr(e, "available", None) or []
                     await self._send_plain(
                         event,
-                        f"⚠ 该曲目没有 {label}（可选：{', '.join(avail) or '未知'}），改用 MP3 重试…",
+                        f"⚠ 该曲目没有 {label}（可选：{_available_quality_text(avail)}），改用 MP3 重试…",
                     )
                     fallback_notified = True
-                    audio = await client.fetch(
-                        track.hash, quality="mp3", dest_dir=self._download_dir(), track=track
-                    )
+                    if anchor_message_id is not None:
+                        audio = await client.fetch_existing(
+                            track.hash,
+                            quality="mp3",
+                            source_message_id=anchor_message_id,
+                            base_message_id=base_message_id,
+                            dest_dir=self._download_dir(),
+                            track=track,
+                        )
+                    else:
+                        audio = await client.fetch(
+                            track.hash, quality="mp3", dest_dir=self._download_dir(), track=track
+                        )
                 else:
                     raise
         except MusicSourceError as e:
@@ -1235,11 +1429,11 @@ class MusicSourcePlugin(Star):
             except Exception:
                 pass
             await self._send_plain(event, self._err_text(e, "取歌"))
-            return
+            return None
         except Exception as e:
             logger.error(f"[music_source] fetch unexpected: {e!r}\n{traceback.format_exc()}")
             await self._send_plain(event, "❌ 取歌出错，请稍后再试。")
-            return
+            return None
 
         self._make_readable(audio.local_path)
         try:
@@ -1273,11 +1467,120 @@ class MusicSourcePlugin(Star):
             logger.info(
                 f"[music_source] audio sent: {audio.title} - {audio.artist} | q={audio.quality} "
                 f"| size={audio.size} | mime={audio.mime} | sha256={str(audio.sha256)[:12]} "
-                f"| platform={event.get_platform_name()} | session={event.unified_msg_origin}"
+                f"| platform={platform} | session={event.unified_msg_origin}"
             )
             await self._rotate_sent_file(audio.local_path)
+            key = self._pending_key(event)
+            now = time.time()
+            prev = self._active.get(key)
+            base_mid = audio.base_message_id or base_message_id
+            if base_mid is None and prev is not None and prev.track.hash == track.hash:
+                base_mid = prev.base_message_id
+            if base_mid is None and audio.quality == "mp3":
+                base_mid = audio.message_id
+            avail = list(audio.available_qualities or [])
+            if not avail and prev is not None and prev.track.hash == track.hash:
+                avail = list(prev.available)
+            self._active[key] = ActiveContext(
+                key=key,
+                track=track,
+                query=query or (prev.query if prev is not None and prev.track.hash == track.hash else ""),
+                quality=audio.quality,
+                audio=audio,
+                source_message_id=int(audio.message_id or 0),
+                base_message_id=base_mid,
+                available=avail,
+                expires_at=now + ACTIVE_TTL,
+            )
+            self._prune_active()
+            hint = build_action_hint(avail)
+            if hint:
+                await self._send_plain(event, hint)
+            return audio
+        await self._send_plain(event, build_fallback_text(track, audio))
+        return None
+
+    async def _switch_quality(
+        self, event: AstrMessageEvent, ctx: ActiveContext, quality: str
+    ) -> None:
+        """发送音频后回复音质词：用当前源音频消息上的按钮直接切换（不重发 /start）。"""
+        quality = normalize_quality(quality or "mp3")
+        label = QUALITY_LABELS.get(quality, quality)
+        if quality != "mp3" and ctx.available and quality not in ctx.available:
+            await self._send_plain(
+                event,
+                f"⚠ 该曲目没有 {label}（可选：{_available_quality_text(ctx.available)}，或回复「mp3」）。",
+            )
+            return
+        anchor = ctx.source_message_id or None
+        base = ctx.base_message_id
+        if quality == "mp3" and not base:
+            anchor = None
+        await self._fetch_and_send(
+            event,
+            ctx.track,
+            quality,
+            query=ctx.query,
+            anchor_message_id=anchor,
+            base_message_id=base,
+        )
+
+    async def _send_lyrics(self, event: AstrMessageEvent, ctx: ActiveContext) -> None:
+        """回复 📖/歌词：点击源音频消息的歌词按钮并发送节选歌词（末尾带截断标记）。"""
+        mid = ctx.source_message_id or int(ctx.audio.message_id or 0)
+        if not mid:
+            await self._send_plain(event, "⚠ 未找到源音频消息，请重新 /music 搜索。")
+            return
+        try:
+            client = await self._get_client()
+            data = await client.get_lyrics(ctx.track.hash, source_message_id=mid)
+        except MusicSourceError as e:
+            logger.warning(f"[music_source] lyric {ctx.track.hash[:8]} failed: {type(e).__name__}: {e}")
+            await self._send_plain(event, self._err_text(e, "获取歌词"))
+            return
+        except Exception as e:
+            logger.error(f"[music_source] lyric unexpected: {e!r}\n{traceback.format_exc()}")
+            await self._send_plain(event, "❌ 获取歌词出错，请稍后再试。")
+            return
+        body = str(data.get("body") or "")
+        await self._send_plain(event, build_lyric_text(ctx.track.title, ctx.track.artist, body))
+        logger.info(
+            f"[music_source] lyric sent: {ctx.track.title} - {ctx.track.artist} | body_len={len(body)} "
+            f"| message_id={data.get('message_id')} | session={event.unified_msg_origin}"
+        )
+
+    async def _send_lyric_file(self, event: AstrMessageEvent, ctx: ActiveContext) -> None:
+        """回复 📄/lrc：点击源音频消息的 📄 按钮，下载完整 .lrc 文件并发送。"""
+        mid = ctx.source_message_id or int(ctx.audio.message_id or 0)
+        if not mid:
+            await self._send_plain(event, "⚠ 未找到源音频消息，请重新 /music 搜索。")
+            return
+        try:
+            client = await self._get_client()
+            data = await client.get_lyric_file(
+                ctx.track.hash, source_message_id=mid, dest_dir=self._download_dir()
+            )
+        except MusicSourceError as e:
+            logger.warning(
+                f"[music_source] lyric file {ctx.track.hash[:8]} failed: {type(e).__name__}: {e}"
+            )
+            await self._send_plain(event, self._err_text(e, "获取完整歌词"))
+            return
+        except Exception as e:
+            logger.error(f"[music_source] lyric file unexpected: {e!r}\n{traceback.format_exc()}")
+            await self._send_plain(event, "❌ 获取完整歌词出错，请稍后再试。")
+            return
+        path = str(data.get("local_path") or "")
+        name = str(data.get("file_name") or (Path(path).name if path else "") or "lyrics.lrc")
+        self._make_readable(path)
+        ok = await self._send_document(event, path, name, build_lrc_caption(name))
+        if ok:
+            logger.info(
+                f"[music_source] lrc sent: {name} | size={data.get('size')} | platform={event.get_platform_name()} "
+                f"| session={event.unified_msg_origin}"
+            )
         else:
-            await self._send_plain(event, build_fallback_text(track, audio))
+            await self._send_plain(event, "⚠ 歌词文件发送失败，请稍后再试。")
 
     def _allowed(self, event: AstrMessageEvent) -> bool:
         allowed = self._cfg("allowed_sessions", []) or []
@@ -1309,6 +1612,7 @@ class MusicSourcePlugin(Star):
             return
         if query.lower() in _CANCEL_WORDS:
             self._pending.pop(self._pending_key(event), None)
+            self._active.pop(self._pending_key(event), None)
             await self._send_plain(event, "已取消点歌。")
             return
 
@@ -1327,6 +1631,31 @@ class MusicSourcePlugin(Star):
                 return
         if query.isdigit() and pending is not None:
             self._pending.pop(key, None)
+
+        # 发送音频后的操作（无待选列表时）：/music hq、/music 1 --flac、/music 歌词、/music 📄 …
+        active = self._get_active(key)
+        if active is not None and query not in _CANCEL_WORDS:
+            if is_lrc_reply(query):
+                await self._send_lyric_file(event, active)
+                return
+            if is_lyric_reply(query):
+                await self._send_lyrics(event, active)
+                return
+            if query.isdigit() and pending is None:
+                qq = explicit_quality(raw) or quality_from_token(query)
+                if qq is not None:
+                    await self._switch_quality(event, active, qq)
+                    return
+            sel = parse_select_reply(query)
+            if sel is not None:
+                qq = sel[1] or explicit_quality(raw)
+                if qq is not None:
+                    await self._switch_quality(event, active, qq)
+                    return
+            qq = parse_quality_reply(query)
+            if qq is not None:
+                await self._switch_quality(event, active, qq)
+                return
 
         await self._search_and_list(event, query, direct_index, quality)
 
@@ -1430,39 +1759,62 @@ class MusicSourcePlugin(Star):
 
     @filter.event_message_type(filter.EventMessageType.ALL)
     async def on_any_message(self, event: AstrMessageEvent):
-        """拦截选歌期内的回复：序号 / 序号+音质 / 翻页 / 取消；无待选状态时直接返回。"""
+        """拦截选歌期回复（序号/音质/翻页/取消）与发送后的操作（换音质/看歌词/完整歌词）。"""
         key = self._pending_key(event)
-        pending = self._pending.get(key)
-        if pending is None:
-            return
         raw = (event.message_str or "").strip()
         if not raw:
             return
-        # 其它指令（/music ... 等）交给命令处理器；这里不抢
-        if raw.startswith("/") or raw.startswith("#"):
-            return
-        if raw.lower() in _CANCEL_WORDS:
-            self._pending.pop(key, None)
-            await self._send_plain(event, "已取消点歌。")
-            return
-        page_dir = parse_page_word(raw)
-        if page_dir is not None:
+        pending = self._pending.get(key)
+        if pending is not None:
+            # 其它指令（/music ... 等）交给命令处理器；这里不抢
+            if raw.startswith("/") or raw.startswith("#"):
+                return
+            if raw.lower() in _CANCEL_WORDS:
+                self._pending.pop(key, None)
+                self._active.pop(key, None)
+                await self._send_plain(event, "已取消点歌。")
+                return
+            page_dir = parse_page_word(raw)
+            if page_dir is not None:
+                if self._expired(pending):
+                    self._pending.pop(key, None)
+                    await self._send_plain(event, "⌛ 选歌已超时，请重新 /music 搜索。")
+                    return
+                await self._page_pending(event, pending, page_dir)
+                return
+            sel = parse_select_reply(raw)
+            if sel is None:
+                if self._expired(pending):
+                    self._pending.pop(key, None)
+                return
             if self._expired(pending):
                 self._pending.pop(key, None)
                 await self._send_plain(event, "⌛ 选歌已超时，请重新 /music 搜索。")
                 return
-            await self._page_pending(event, pending, page_dir)
+            idx, qsel = sel
+            await self._select_pending(event, pending, idx, qsel)
             return
-        sel = parse_select_reply(raw)
-        if sel is None:
-            if self._expired(pending):
-                self._pending.pop(key, None)
-            return
-        if self._expired(pending):
-            self._pending.pop(key, None)
-            await self._send_plain(event, "⌛ 选歌已超时，请重新 /music 搜索。")
-            return
-        idx, qsel = sel
-        await self._select_pending(event, pending, idx, qsel)
 
+        # 无待选列表：处理发送音频后的操作（换音质 / 📖 歌词 / 📄 完整歌词）
+        ctx = self._get_active(key)
+        if ctx is None:
+            return
+        if raw.startswith("/") or raw.startswith("#"):
+            return
+        if raw.lower() in _CANCEL_WORDS:
+            self._active.pop(key, None)
+            await self._send_plain(event, "已取消点歌。")
+            return
+        if is_lrc_reply(raw):
+            await self._send_lyric_file(event, ctx)
+            return
+        if is_lyric_reply(raw):
+            await self._send_lyrics(event, ctx)
+            return
+        q = parse_quality_reply(raw)
+        if q is not None:
+            await self._switch_quality(event, ctx, q)
+
+
+# prod 2026-12-28
 # prod 2026-12-28
