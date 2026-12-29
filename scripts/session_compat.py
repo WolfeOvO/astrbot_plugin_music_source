@@ -6,7 +6,7 @@
 ``ValueError: too many values to unpack (expected 5)``。
 
 用法（在 AstrBot 容器内）：
-    docker exec astrbot python /AstrBot/data/plugin_data/astrbot_plugin_music_source/session_compat.py \\
+    docker exec astrbot python /AstrBot/data/plugins/astrbot_plugin_music_source/scripts/session_compat.py \\
         --src /AstrBot/data/plugin_data/astrbot_plugin_music_source/music_user.session \\
         --dst /AstrBot/data/plugin_data/astrbot_plugin_music_source/music_user.t142.session
 

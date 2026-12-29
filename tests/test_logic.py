@@ -201,6 +201,7 @@ MusicSourceProtocolError = _vc.MusicSourceProtocolError
 MusicSourceQualityUnavailable = _vc.MusicSourceQualityUnavailable
 MusicSourceRateLimit = _vc.MusicSourceRateLimit
 MusicSourceTimeout = _vc.MusicSourceTimeout
+MusicSourceClient = _vc.MusicSourceClient
 
 #: 用户可见文案里不允许出现的三方字样 / 来源标记。
 FORBIDDEN_USER_TEXT = (
@@ -391,6 +392,13 @@ class FormatTests(unittest.TestCase):
         txt = build_help_text("hq", 45)
         self.assertIn("45s 内有效", txt)
         self.assertIn("HQ 320k", txt)
+        _assert_clean_user_text(self, txt)
+
+    def test_help_text_uses_configured_max_results(self):
+        txt = build_help_text("mp3", 90, 5)
+        self.assertIn("最多 5 首/页", txt)
+        self.assertIn("回复序号 1-5 ", txt)
+        self.assertNotIn("1-10", txt)
         _assert_clean_user_text(self, txt)
 
     def test_source_bot_defaults_and_config(self):
@@ -670,6 +678,21 @@ class PickQualityAudioTests(unittest.TestCase):
         self.assertEqual(info["candidates"], [])
 
 
+class ClassifyNoResponseTests(unittest.TestCase):
+    """音乐源文本回复归类：同曲重复英文提示应归为限流而不是协议异常。"""
+
+    def test_repeat_song_english_text_is_rate_limit(self):
+        client = MusicSourceClient()
+        msg = type(
+            "M",
+            (),
+            {"raw_text": "Please do not request the same song repeatedly.", "message": None},
+        )()
+        exc = client._classify_no_response([msg], "start id-abcdef")
+        self.assertIsInstance(exc, MusicSourceRateLimit)
+        self.assertEqual(exc.retry_after, 10.0)
+
+
 class _FakeApi:
     """模拟 OneBot api：记录 call_action；record 可按需抛超时/失败。"""
 
@@ -698,6 +721,9 @@ class _FakeEvent:
 
     def get_sender_id(self):
         return "10001"
+
+    def get_platform_name(self):
+        return "aiocqhttp"
 
     def plain_result(self, text):
         return {"kind": "plain", "text": text}
@@ -757,6 +783,16 @@ class SendAudioQQTests(unittest.TestCase):
     @staticmethod
     def _has_file(msg):
         return any(type(c).__name__ == "File" for c in msg["chain"])
+
+    def test_default_send_mode_is_both(self):
+        # 配置缺省/空串时兜底 both（与 _conf_schema / README 默认一致），而不是 auto
+        ev = _FakeEvent()
+        ok = asyncio.run(self.plugin._send_audio(ev, self.audio))
+        self.assertTrue(ok)
+        self.assertEqual(len(ev.api.calls), 1)
+        self.assertEqual(len(ev.sent), 2)
+        self.assertEqual(ev.sent[0]["kind"], "plain")
+        self.assertTrue(self._has_file(ev.sent[1]))
 
     def test_both_sends_record_then_file(self):
         # 语音回执超时按成功，但 both 仍继续发文件

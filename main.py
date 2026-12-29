@@ -359,19 +359,22 @@ def build_fallback_text(track: Track, audio: Optional[AudioResult] = None) -> st
     return "\n".join(lines)
 
 
-def build_help_text(default_quality: str = "mp3", select_timeout: int = 90) -> str:
+def build_help_text(
+    default_quality: str = "mp3", select_timeout: int = 90, max_results: int = 10
+) -> str:
     q = QUALITY_LABELS.get(default_quality, default_quality)
     timeout = int(select_timeout) if select_timeout else 90
+    rows = min(10, max(1, int(max_results or 10)))
     return (
         "🎵 音乐点歌\n"
         "\n"
         "🔍 搜索\n"
-        "  /music <歌名或歌手>      搜索并列出候选（每页 10 首，可翻页）\n"
+        f"  /music <歌名或歌手>      搜索并列出候选（最多 {rows} 首/页，可翻页）\n"
         "  /music <歌名> #2         直接取第 2 首\n"
         "  /music <歌名> --flac     搜索时就指定音质（--mp3 / --hq / --hires / --flac）\n"
         "\n"
         f"🎧 选歌（{timeout}s 内有效）\n"
-        f"  回复序号 1-10            取对应歌曲（默认 {q}）\n"
+        f"  回复序号 1-{rows:<2}            取对应歌曲（默认 {q}）\n"
         "  回复 1 flac / 1 hq       选第 1 首并指定音质（mp3 / hq / hires / flac）\n"
         "  ⬅️ 上一页 / ➡️ 下一页      翻搜索结果页（也可发 /music 下一页）\n"
         "  回复「取消」             放弃本次选择\n"
@@ -829,7 +832,7 @@ class MusicSourcePlugin(Star):
         self, event: AstrMessageEvent, audio: AudioResult
     ) -> bool:
         platform = event.get_platform_name()
-        mode = str(self._cfg("send_mode", "auto") or "auto").strip().lower()
+        mode = str(self._cfg("send_mode", "both") or "both").strip().lower()
         if platform == "aiocqhttp":
             return await self._send_audio_qq(event, audio, mode)
         if platform == "telegram":
@@ -1093,8 +1096,8 @@ class MusicSourcePlugin(Star):
         if isinstance(e, MusicSourceRateLimit):
             ra = getattr(e, "retry_after", None)
             if ra:
-                return f"⏳ Telegram 限流，请 {int(ra) + 1} 秒后再试。"
-            return "⏳ Telegram 限流，请稍后再试。"
+                return f"⏳ 操作频繁，请 {int(ra) + 1} 秒后再试。"
+            return "⏳ 操作频繁，请稍后再试。"
         if isinstance(e, MusicSourceTimeout):
             return f"⌛ {stage}超时，请稍后再试。"
         if isinstance(e, MusicSourceNotFound):
@@ -1248,7 +1251,7 @@ class MusicSourcePlugin(Star):
             if fb and audio.quality != quality:
                 actual = QUALITY_LABELS.get(audio.quality, audio.quality)
                 note = (
-                    f"ℹ️ 该曲目「{label}」实际返回的是 {actual}（元数据标记为 {fb}），"
+                    f"ℹ️ 该曲目「{label}」实际返回的是 {actual}，"
                     f"已按 {actual} 发送。"
                 )
                 logger.info(f"[music_source] quality fallback: {note}")
@@ -1296,10 +1299,10 @@ class MusicSourcePlugin(Star):
         raw = (event.message_str or "").strip()
         query, direct_index, quality = parse_music_args(raw, self._default_quality())
         if not query:
-            await self._send_plain(event, build_help_text(self._default_quality(), self._select_timeout()))
+            await self._send_plain(event, build_help_text(self._default_quality(), self._select_timeout(), self._max_results()))
             return
         if query in _HELP_WORDS:
-            await self._send_plain(event, build_help_text(self._default_quality(), self._select_timeout()))
+            await self._send_plain(event, build_help_text(self._default_quality(), self._select_timeout(), self._max_results()))
             return
         if query in _ACCOUNT_WORDS:
             await self._cmd_account(event)
@@ -1330,7 +1333,7 @@ class MusicSourcePlugin(Star):
     @filter.command("music帮助", alias={"musichelp", "点歌帮助"})
     async def cmd_help(self, event: AstrMessageEvent):
         """音乐点歌帮助"""
-        await self._send_plain(event, build_help_text(self._default_quality(), self._select_timeout()))
+        await self._send_plain(event, build_help_text(self._default_quality(), self._select_timeout(), self._max_results()))
 
     async def _cmd_account(self, event: AstrMessageEvent) -> None:
         await self._send_plain(event, "🔎 正在查询账户信息…")

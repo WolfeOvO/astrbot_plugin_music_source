@@ -281,7 +281,7 @@
    - 对策：客户端 `flood_sleep_threshold=5`（>5s 的限流抛给本模块记录并 sleep 重试）；**以事件推送为主**，兜底 `getHistory` 首轮 1.2s 后才开始、每 2.5s 最多一次；每次请求通常 0–2 次 `getHistory`（基线 1 次 + 少量兜底）。
    - 次要选项：`client.flood_sleep_threshold` 调大（如 60）可让 Telethon 自己睡，但会静默长阻塞、日志里看不到；不推荐用于交互式插件。
 2. **发送/回调未见 Telegram `FLOOD_WAIT`**：2 连发 `/start`（0.15s 间隔）无异常；回调单次 1.1–1.8s；整轮 40+ 条消息未触发 `FloodWaitError`/`PeerFloodError`。
-3. **bot 侧应用限流未触发**：未观测到“操作频繁/稍后再试/次数过多”之类文本；客户端已内置 `RATE_LIMIT_RE` 识别 → `MusicSourceRateLimit(retry_after≈10)`，以及 `Not found / Quality gate / Fail` 归类；**未实测**这些分支的真实文案。
+3. **bot 侧应用限流**：仅实测到同曲重复的英文提示 `Please do not request the same song repeatedly.`（见 §16）；中文“操作频繁/稍后再试/次数过多”等文案未观测；客户端 `RATE_LIMIT_RE` 同时覆盖中英文（含 `repeatedly` / `same song`）→ `MusicSourceRateLimit(retry_after≈10)`，以及 `Not found / Quality gate / Fail` 归类；其它分支真实文案**未实测**。
 4. **连接层**：一次 CLI 运行出现 `Attempt 1 at connecting failed: TimeoutError`（Telethon 自动重试成功；`connection_retries=5`）；客户端对 `TimedOutError/ConnectionError/OSError` 也有重试（默认 3 次，退避 1s/2s/3s）。
 5. **下载**：未触发限流；速度见 §7.3。
 
@@ -310,12 +310,12 @@
 | 搜索无结果 | **未观测**（模糊搜索总能出结果） | `NO_RESULT_RE` 命中 → 返回 `[]`（CLI 退出码 2） |
 | 体验到期后再点 flac/hires | **未验证**（到期 2027-01-04） | 提示文本（开通/会员/积分）→ hint_grace 8s 无音频 → `MusicSourceQualityUnavailable` |
 | 曲目无某音质按钮 | 裴梨版无 Hi-Res（实测按钮集合） | 点击前检查按钮 → `MusicSourceQualityUnavailable(available=[...])` |
-| 同一首短时间重复 `/start` | 实测 `Please do not request the same song repeatedly.`（音质不可用后立刻退回 mp3 时触发） | `fetch()` 在 `MusicSourceQualityUnavailable` 时缓存刚收到的 base mp3（`_base_audio_cache`，300s）；退回 `mp3` 直接复用，不再重发 `/start` |
+| 同一首短时间重复 `/start` | 实测 `Please do not request the same song repeatedly.`（音质不可用后立刻退回 mp3 时触发） | `fetch()` 在 `MusicSourceQualityUnavailable` 时缓存刚收到的 base mp3（`_base_audio_cache`，300s）；退回 `mp3` 直接复用，不再重发 `/start`；漏缓存时 `RATE_LIMIT_RE` 会命中 `repeatedly` / `same song` → `MusicSourceRateLimit(retry_after=10)`（hint_grace 约 8s 后归类，不再等满 search_timeout） |
 | 音频 mime 与请求不符 | 2026-12-29：点 SQ 拿到原 hash 的 `audio/mpeg`（与 base mp3 同字节）；真 FLAC 换了 hash 另发 | 收集全部新音频后 `_pick_quality_audio` 选择；仍不符则按实际容器降级（flac→mp3/hq 等），mime 无法识别才 `MusicSourceProtocolError` |
 | 下载字节数不符/超时/为空 | 未观测（异常路径单测未做） | `.part` 清理 + 重试 2 次 → `MusicSourceDownloadError` |
 | Telegram `FLOOD_WAIT` | `getHistory` 实测被限流；发送/回调未触发 | `_call_tg`：sleep(`seconds+1`) 重试最多 3 次；超限 → `MusicSourceRateLimit(retry_after)` |
 | `PEER_FLOOD` | 未触发 | `MusicSourceRateLimit(retry_after=60)` |
-| bot 文本限流 | 未触发 | `RATE_LIMIT_RE` → `MusicSourceRateLimit(retry_after=10)` |
+| bot 文本限流 | 同曲重复英文 `Please do not request the same song repeatedly.` 已实测并纳入 `RATE_LIMIT_RE`；中文限流文案未触发 | `RATE_LIMIT_RE` → `MusicSourceRateLimit(retry_after=10)` |
 | session 失效/不存在 | 未触发（session 正常） | `MusicSourceAuthError` / `MusicSourceConfigError` |
 | 网络/连接 | 1 次瞬时 TimeoutError（Telethon 自愈） | `MusicSourceConnectionError`（重试 3 次后） |
 
@@ -460,7 +460,7 @@ class AudioResult:
 | `MusicSourceAuthError` | session 未登录/失效 | 管理员更新 session |
 | `MusicSourceConnectionError` | 连接/网络重试耗尽 | 稍后重试 |
 | `MusicSourceTimeout` | 等回复超时（已重试 1 次） | 稍后重试 |
-| `MusicSourceRateLimit` | Telegram FLOOD_WAIT/PEER_FLOOD 或 bot 限流文本；`.retry_after` 秒 | “操作太频繁，请 N 秒后再试” |
+| `MusicSourceRateLimit` | Telegram FLOOD_WAIT/PEER_FLOOD 或 bot 限流文本（含同曲重复提示）；`.retry_after` 秒 | “操作频繁，请 N 秒后再试” |
 | `MusicSourceNotFound` | 搜索无结果、越界、`/start` 回欢迎语、未找到/失效文本 | “没找到这首歌” |
 | `MusicSourceQualityUnavailable` | 曲目无该音质按钮（`.available`）或 bot 提示会员/积分门槛 | “该曲目没有 Hi-Res/需要无损会员” |
 | `MusicSourcePageBoundary` | 翻页时已到第一页/最后一页（无对应 `Next`/`Prev` 按钮） | 提示“已经是第一页/最后一页” |
@@ -675,6 +675,6 @@ $PY music_source_client.py account
   - 实测：第 1 页 → 第 2 页 → 回第 1 页成功（约 1–3s）；第 2 页标题/曲目与第 1 页不同；再次 `prev` 抛「已经是第一页了」。
   - 翻页只改结果列表；**音质按钮仍在选歌后的音频消息上**，与页码无关；翻页后选歌用新页的 `hash` 即可。
   - 第 2 页按钮示例：`Prev`=`pageTo1@@<数字>@@<uid>`、`Next`=`pageTo3@@<数字>@@<uid>`（`<数字>` 为每次不同的分页令牌；`<uid>` 为测试账号 uid）。
-- **同曲重复限流**：同一 hash 的 `/start` 若紧跟在一次 `/start` 后（如音质按钮缺失、插件立刻退回 mp3），bot 会回 `Please do not request the same song repeatedly.`（2026-12-29 06:40:53 实测；此前 08:01 的 2 连发 *同一 hash* 又都能回音频，触发条件未完全确定，但与播放后立刻重复请求有关）。客户端现在在 `MusicSourceQualityUnavailable` 时缓存 base mp3，插件退回 mp3 复用缓存，实测不再触发。
+- **同曲重复限流**：同一 hash 的 `/start` 若紧跟在一次 `/start` 后（如音质按钮缺失、插件立刻退回 mp3），bot 会回 `Please do not request the same song repeatedly.`（2026-12-29 06:40:53 实测；此前 08:01 的 2 连发 *同一 hash* 又都能回音频，触发条件未完全确定，但与播放后立刻重复请求有关）。客户端现在在 `MusicSourceQualityUnavailable` 时缓存 base mp3，插件退回 mp3 复用缓存，实测不再触发；即使漏缓存，`RATE_LIMIT_RE` 已纳入 `repeatedly` / `same song`，会归类为 `MusicSourceRateLimit`（约 8s hint_grace 后，而非等满超时按协议异常处理）。
 - **音质由用户选**：bot 侧音质是音频消息按钮（`HQ`/`SQ`/`Hi-Res`）；插件不做「先 mp3 再按钮」两段式，而是用户在下单时指定音质（如回复 `1 hq` / `1 flac`，或命令带 `--flac`），后台直接 `/start` 拿 base 音频后点对应音质按钮（等价于手动点按钮）；缺少按钮时降级 mp3 并提示可选档位。
 - **多专辑版本 / 伪 FLAC（2026-12-29 07:04 实测）**：Peaches 点 SQ 后 bot 连回 3 条，2 条真 FLAC 的 hash 变了、原 hash 那条是原 mp3 重标 `Type: flac`。旧逻辑按 hash 选到伪 FLAC 后因 mime 校验失败报「异常内容」。现 `_collect_more` + `_pick_quality_audio` 选真 FLAC（体积最小者），插件提示所选专辑版本（如「Justice (中国豪华特别版)」20.87M）；只有伪 FLAC 时按 mp3 发送并提示。

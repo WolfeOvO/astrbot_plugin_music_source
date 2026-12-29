@@ -152,6 +152,7 @@ NO_RESULT_RE = re.compile(
 #: bot 文本层面的限流 / 错误 / 权限提示
 RATE_LIMIT_RE = re.compile(
     r"频繁|操作过快|请求过快|稍后再试|稍后重试|冷却|太快|限流|次数过多|已达上限|超出限制|请稍等"
+    r"|请勿重复|重复请求|repeatedly|same song"
 )
 NOT_FOUND_RE = re.compile(
     r"未找到|找不到|没有找到|无结果|搜索不到|没有相关|暂无相关|不存在|已下架|资源失效|失效|没有这首|没有该"

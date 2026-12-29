@@ -230,7 +230,7 @@ QQ 侧使用 AstrBot 的 `aiocqhttp`（NapCat 等）平台，无需额外的插�
 | 用法 | 说明 |
 |---|---|
 | `/music <歌名或歌手>` | 搜索并列出候选（最多 10 首/页） |
-| `/music <歌名> #2` | 跳过列表，直接取第 2 首（不指定音质时用默认档 MP3） |
+| `/music <歌名> #2` | 跳过列表，直接取第 2 首（不指定音质时用默认音质，默认 MP3） |
 | `/music <歌名> --flac` | 搜索时直接指定音质（`--mp3` / `--hq` / `--hires` / `--flac`；`--hi-res` 等价 `--hires`，`--sq` 等价 `--flac`） |
 | `/music <歌名> #2 --flac` | 直接取第 2 首并按 FLAC 取 |
 | `/music 状态` | 查看账户积分 / VIP（同义：`/music 账户`、`/music 账号`、`/music 积分`、`/music account`） |
@@ -257,8 +257,8 @@ QQ 侧使用 AstrBot 的 `aiocqhttp`（NapCat 等）平台，无需额外的插�
    👉 回复序号取歌（1-10），如：1
    🎼 换音质：回复「序号 音质」，如：1 flac / 1 hq / 1 hires / 1 mp3
 
-   ⬅️ 上一页 ｜ ➡️ 下一页
-   🔁 回复「上一页」/「下一页」翻页
+   ➡️ 下一页
+   🔁 回复「下一页」翻页
 
    ❌ 回复「取消」放弃（90s 内有效）
    ✍️ 也可直接发：/music 晴天 #序号
@@ -287,7 +287,7 @@ QQ 侧使用 AstrBot 的 `aiocqhttp`（NapCat 等）平台，无需额外的插�
 ### 状态与帮助
 
 - `/music 状态`：查询取歌账号的账户信息（会向音乐源发送 `/vip`，聊天里可见），返回积分、VIP 状态与到期时间（示例：`👤 账户信息`、`积分：19`、`VIP：已开通`、`到期：2027-01-04 07:52:59`）；数据缺失的行会省略。账户数据随时可能变化，以实时查询为准。
-- `/music 帮助`、`/musichelp`、`/music帮助`、`/点歌帮助`：返回帮助文本；选歌等待秒数跟随 `select_timeout`（如 `90s 内有效`）。
+- `/music 帮助`、`/musichelp`、`/music帮助`、`/点歌帮助`：返回帮助文本；选歌等待秒数与候选条数分别跟随 `select_timeout` 与 `max_results`（如 `90s 内有效`、`1-10`）。
 
 ## 📱 平台差异
 
@@ -370,7 +370,7 @@ python3 music_source_client.py account
 | `⚠ 插件尚未配置好（缺 Telegram session / API 凭据），请联系管理员。` | 检查 `tg_api_id` / `tg_api_hash`、`session_path`，确认 session 文件存在且可读。 |
 | `⚠ Telegram session 登录已失效，请联系管理员更新 session 文件。` | 重新登录生成 session（或重新生成 `.t142.session` 兼容副本）；确认账号未被限制。 |
 | `⌛ 搜索超时，请稍后再试。` | 访问 Telegram / 音乐源网络不稳定或音乐源限流；稍后重试，必要时调大 `search_timeout`。 |
-| `⏳ Telegram 限流，请 N 秒后再试。` | Telegram `FLOOD_WAIT`；等待提示秒数后重试，避免高频刷歌。 |
+| `⏳ 操作频繁，请 N 秒后再试。` | Telegram `FLOOD_WAIT`、音乐源限流或同曲短时间重复请求；等待提示秒数后重试，避免高频刷歌。 |
 | `⚠ 该曲目没有所选音质（可选：...）` | 曲目没有该档位；按提示改选可选音质（正常选歌流程中插件会自动改用 MP3 并说明）。 |
 | `⚠ 音频发送失败，请稍后重试。` | 平台发送失败（NapCat 离线、平台异常等）；检查平台状态与共享卷权限后重试。 |
 | `⚠ 当前会话未开通点歌权限。` | `allowed_sessions` 未包含当前会话的 `unified_msg_origin`；留空或加入白名单。 |
@@ -387,7 +387,7 @@ python3 tests/test_logic.py
 python3 -m unittest tests.test_logic -v
 ```
 
-当前共 **49 个用例**，覆盖：命令 / 参数 / 音质 flag 解析、列表与音频说明文案、帮助 / 错误 / 回退文案的中性化检查、序号 / 音质 / 翻页回复解析、多专辑与伪 FLAC 选择、QQ 发送分支（`both` / `auto` / `file`，NapCat 回执超时与明确失败）。预期输出 `Ran 49 tests ... OK`。
+当前共 **52 个用例**，覆盖：命令 / 参数 / 音质 flag 解析、列表与音频说明文案、帮助 / 错误 / 回退文案的中性化检查、序号 / 音质 / 翻页回复解析、多专辑与伪 FLAC 选择、同曲重复英文提示的限流归类、QQ 发送分支（`both` / `auto` / `file` 与默认兜底 `both`，NapCat 回执超时与明确失败）。预期输出 `Ran 52 tests ... OK`。
 
 协议层（消息格式、按钮 data、实测大小 / sha256、限流与耗时、已知限制）见 [docs/PROTOCOL.md](docs/PROTOCOL.md)。
 
