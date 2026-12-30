@@ -533,10 +533,15 @@ class SelectReplyTests(unittest.TestCase):
         self.assertIn("⬅️ 上一页 ｜ ➡️ 下一页", txt)
         self.assertIn("⬅️ 上一页", txt)
         self.assertIn("➡️ 下一页", txt)
-        self.assertIn("1 flac", txt)
+        # 用户要求：搜索结果阶段不再展示「换音质」选项（换音质统一在发完音频后的听后提示里）
+        self.assertNotIn("换音质", txt)
+        self.assertNotIn("1 flac", txt)
+        self.assertIn("👉 回复序号取歌", txt)
+        self.assertIn("当前音质：MP3 标准", txt)
         self.assertIn("/music ditto #序号", txt)
         txt_hq = build_list_text("ditto", tracks, 90, "hq")
         self.assertIn("当前音质：HQ 320k", txt_hq)
+        self.assertNotIn("换音质", txt_hq)
         _assert_clean_user_text(self, txt)
         _assert_clean_user_text(self, txt_hq)
 
@@ -764,8 +769,13 @@ class ActionReplyTests(unittest.TestCase):
         txt = build_lyric_text("我会等", "承桓", "第一行歌词\n第二行歌词")
         self.assertIn("📖 我会等 — 承桓", txt)
         self.assertIn("第一行歌词\n第二行歌词", txt)
-        self.assertIn("\n\n===后续歌词已截断===\n", txt)
-        self.assertIn("📄 回复「lrc」下载完整歌词文件（.lrc）", txt)
+        self.assertIn("\n\n===后续歌词已截断===\n\n📄 回复「lrc」下载完整歌词文件（.lrc）", txt)
+        # 截断标记独占一段（前后各一个空行），不与歌词/下载入口粘连
+        self.assertEqual(
+            txt.split("\n\n")[-2:],
+            ["===后续歌词已截断===", "📄 回复「lrc」下载完整歌词文件（.lrc）"],
+        )
+        self.assertTrue(txt.endswith("（.lrc）"))
         _assert_clean_user_text(self, txt)
 
     def test_lyric_text_empty_body(self):
@@ -813,6 +823,40 @@ class ClientHelpersTests(unittest.TestCase):
         self.assertNotIn("点击下方", body2)
         # 无 footer 时也能提取
         self.assertEqual(extract_lyrics_body(base + "\n\n只有正文"), "只有正文")
+        # 长歌词（Magnetic — ILLIT 实测）：源端提示换成「完整歌词较长，请点击 📄 下载歌词文件。」，
+        # 必须与旧版提示一样剥掉，不能泄漏进歌词正文。
+        raw3 = base + "\n\nMagnetic - ILLIT\n第一行\n第二行\n\n完整歌词较长，请点击 📄 下载歌词文件。"
+        self.assertEqual(extract_lyrics_body(raw3), "Magnetic - ILLIT\n第一行\n第二行")
+        # 两种提示同时出现 / 顺序变化时也能剥净（只剥尾部提示，不动正文）
+        raw4 = (
+            base
+            + "\n\n第一行\n第二行\n\n完整歌词较长，请点击 📄 下载歌词文件。"
+            + "\n\n点击下方 📄 图标可下载歌词文件。"
+        )
+        self.assertEqual(extract_lyrics_body(raw4), "第一行\n第二行")
+        # 正文末行恰好含「歌词」字样、但不是 📄 下载提示时不能被误删
+        raw5 = base + "\n\n第一行\n完整歌词较长但没提示"
+        self.assertEqual(extract_lyrics_body(raw5), "第一行\n完整歌词较长但没提示")
+
+    def test_lyric_output_layout_long_lyric(self):
+        """端到端纯函数：长歌词源提示被剥离，输出按用户给的「应为」排版。"""
+        base = "Artist: ILLIT\nAlbum: SUPER REAL ME\nDuration: 02:47  Type: mp3"
+        raw = (
+            base
+            + "\n\nMagnetic - ILLIT\nTME享有本翻译作品的著作权\n第一行\n第二行\n"
+            + "\n完整歌词较长，请点击 📄 下载歌词文件。"
+        )
+        txt = build_lyric_text("Magnetic", "ILLIT", extract_lyrics_body(raw))
+        self.assertEqual(
+            txt,
+            "📖 Magnetic — ILLIT\n\n"
+            "Magnetic - ILLIT\nTME享有本翻译作品的著作权\n第一行\n第二行\n\n"
+            "===后续歌词已截断===\n\n"
+            "📄 回复「lrc」下载完整歌词文件（.lrc）",
+        )
+        self.assertNotIn("完整歌词较长", txt)
+        self.assertNotIn("📄 下载歌词文件", txt)
+        _assert_clean_user_text(self, txt)
 
 
 class _FakeApi:

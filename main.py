@@ -60,7 +60,7 @@ from .music_source_client import (
 )
 
 PLUGIN_NAME = "astrbot_plugin_music_source"
-PLUGIN_VERSION = "1.1.0"
+PLUGIN_VERSION = "1.1.1"
 #: 默认音乐源机器人（可在插件配置 source_bot 覆盖；不是前端 bot）。
 SOURCE_BOT_USERNAME = "VmomoVBot"
 
@@ -319,7 +319,6 @@ def build_list_text(
         "━━━━━━━━━━━━━━━━",
         f"🎚️ 当前音质：{cur}",
         f"👉 回复序号取歌（1-{len(tracks)}），如：1",
-        "🎼 换音质：回复「序号 音质」，如：1 flac / 1 hq / 1 hires / 1 mp3",
     ]
     if nav:
         lines += [
@@ -457,7 +456,7 @@ def build_lyric_text(title: str, artist: str, body: str) -> str:
     return (
         f"{head}\n\n"
         f"{body}\n\n"
-        "===后续歌词已截断===\n"
+        "===后续歌词已截断===\n\n"
         "📄 回复「lrc」下载完整歌词文件（.lrc）"
     )
 

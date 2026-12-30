@@ -1026,20 +1026,40 @@ def parse_available_qualities(msg_or_data: Any) -> list[str]:
     return [q for q in _AVAILABLE_QUALITY_ORDER if q in found]
 
 
-#: 源 bot 歌词消息尾部的固定提示 / 常见 HTML 标签。
-_LYRIC_FOOTER_RE = re.compile(r"\n+点击下方\s*📄\s*图标可下载歌词文件。?\s*$")
+#: 源 bot 在歌词末尾追加的下载提示（措辞随歌词长度/版本不同）。已实测：
+#: - ``点击下方 📄 图标可下载歌词文件。``（常规歌词，如「我会等」「晴天」）
+#: - ``完整歌词较长，请点击 📄 下载歌词文件。``（长歌词，如 Magnetic — ILLIT）
+#: 两者都是源端引导，插件统一用「===后续歌词已截断===」+「lrc」入口替代，不应展示给用户。
+_LYRIC_HINT_LINE_RE = re.compile(
+    r"^(?:[^\n]*📄[^\n]*(?:歌词文件|完整歌词|歌词|lyric|lrc)[^\n]*"
+    r"|(?:点击下方|完整歌词较长|歌词较长)[^\n]*(?:下载|获取)[^\n]*)$",
+    re.I,
+)
 _LYRIC_TAG_RE = re.compile(r"</?(?:b|i|u|strong|em|code|pre)>", re.I)
+
+
+def _strip_trailing_lyric_hints(text: str) -> str:
+    """去掉歌词末尾的源端下载提示行（含其前后的空行；可连续多行）。"""
+    lines = text.split("\n")
+    while lines:
+        last = lines[-1].strip()
+        if not last or _LYRIC_HINT_LINE_RE.match(last):
+            lines.pop()
+            continue
+        break
+    return "\n".join(lines)
 
 
 def extract_lyrics_body(raw_text: str) -> str:
     """从源 bot 编辑后的音频 caption 中提取歌词正文。
 
-    格式（实测）：``base caption + "\\n\\n" + 歌词 body + "\\n\\n点击下方 📄 图标可下载歌词文件。"``。
-    无 ``\\n\\n``（即 base caption）→ 返回 ``""``；去掉尾部提示与 ``<b>`` 等字面标签；
-    保留正文内的标题/制作信息行。
+    格式（实测）：``base caption + "\\n\\n" + 歌词 body + "\\n\\n<源端下载提示>``；
+    提示可能是 ``点击下方 📄 图标可下载歌词文件。`` 或 ``完整歌词较长，请点击 📄 下载歌词文件。``
+    等（见 ``_LYRIC_HINT_LINE_RE``）。无 ``\\n\\n``（即 base caption）→ 返回 ``""``；
+    去掉尾部提示/空行与 ``<b>`` 等字面标签；保留正文内的标题/制作信息行。
     """
-    text = raw_text or ""
-    text = _LYRIC_FOOTER_RE.sub("", text).strip()
+    text = (raw_text or "").replace("\r\n", "\n").replace("\r", "\n")
+    text = _strip_trailing_lyric_hints(text).strip()
     idx = text.find("\n\n")
     if idx == -1:
         return ""
